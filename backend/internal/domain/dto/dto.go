@@ -1,5 +1,5 @@
 package dto
 
 type VideoURL struct {
-	URL string `json:"url"`
+	URL string `json:"url,omitempty"`
 }
