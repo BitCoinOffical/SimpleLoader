@@ -1,28 +1,53 @@
-FROM golang:1.27 AS builder
+FROM golang:1.27.5-bookworm AS builder
 
-WORKDIR /videos
+WORKDIR /src
 
 COPY go.mod go.sum ./
-
 RUN go mod download
 
 COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/video-main ./cmd && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/egress-proxy ./cmd/egressproxy
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o video-main ./cmd
+FROM denoland/deno:bin-2.9.9 AS deno
 
-FROM debian:bookworm-slim
+FROM python:3.11-slim-bookworm AS api
 
 RUN apt-get update && \
-    apt-get install -y python3 python3-pip ffmpeg curl unzip && \
-    pip3 install --break-system-packages -U yt-dlp && \
-    curl -fsSL https://deno.land/install.sh | sh && \
-    rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends ca-certificates ffmpeg && \
+    rm -rf /var/lib/apt/lists/* && \
+    python -m pip install --break-system-packages --no-cache-dir "yt-dlp[default]==2026.11.23" && \
+    python -m pip check && \
+    groupadd --system --gid 10001 app && \
+    useradd --system --uid 10001 --gid 10001 --home-dir /home/app --create-home app && \
+    mkdir -p /app /tmp/yt-dlp-cache && \
+    chown -R 10001:10001 /app /home/app /tmp/yt-dlp-cache
 
-ENV PATH="/root/.deno/bin:${PATH}"
-ENV YTDLP_REMOTE_COMPONENTS="ejs:github"
+COPY --from=deno /deno /usr/local/bin/deno
+COPY --from=builder /out/video-main /app/video-main
 
-WORKDIR /videos
+ENV HOME=/home/app
+ENV XDG_CACHE_HOME=/tmp/yt-dlp-cache
+ENV TMPDIR=/tmp
 
-COPY --from=builder /videos/video-main .
+WORKDIR /app
+USER 10001:10001
 
-RUN chmod +x video-main
+CMD ["./video-main"]
+
+FROM debian:bookworm-slim AS egress-proxy
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --system --gid 10001 app && \
+    useradd --system --uid 10001 --gid 10001 --home-dir /home/app --create-home app && \
+    mkdir -p /app && \
+    chown -R 10001:10001 /app /home/app
+
+COPY --from=builder /out/egress-proxy /app/egress-proxy
+
+WORKDIR /app
+USER 10001:10001
+
+CMD ["./egress-proxy"]
