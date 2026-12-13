@@ -1,1 +1,13 @@
-*.env
+# Local environment configuration
+.env
+.env.*
+!.env.example
+
+# Go build artifacts
+/backend/video-main
+/backend/egress-proxy
+/backend/*.test
+
+# Logs
+*.log
+/logs/
