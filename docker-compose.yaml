@@ -1,6 +1,163 @@
 services:
   video-services:
+    build:
+      context: ./backend
+      target: api
+    env_file:
+      - ./.env
+    depends_on:
+      egress-proxy:
+        condition: service_healthy
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 1g
+    cpus: 2.0
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 2048
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+      - /home/app/.cache:rw,noexec,nosuid,nodev,size=64m
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    networks:
+      simpleloader-internal:
+        ipv4_address: 172.31.0.3
+
+  frontend:
+    build:
+      context: ./frontend
+    depends_on:
+      video-services:
+        condition: service_healthy
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    user: "101:101"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 32
+    mem_limit: 64m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,uid=101,gid=101
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    networks:
+      simpleloader-internal:
+        ipv4_address: 172.31.0.4
+
+
+  port-publisher:
+    build:
+      context: ./deploy/port-publisher
     ports:
-      - "8080:8080"
-    build: ./backend
-    command: ["./video-main"]
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      frontend:
+        condition: service_healthy
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    user: "101:101"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 32
+    mem_limit: 64m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,uid=101,gid=101
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    networks:
+      simpleloader-internal:
+        ipv4_address: 172.31.0.5
+      simpleloader-publish:
+        ipv4_address: 172.29.0.2
+
+  egress-proxy:
+    build:
+      context: ./backend
+      target: egress-proxy
+    init: true
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 512
+        hard: 1024
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    healthcheck:
+      test: ["CMD", "./egress-proxy", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      simpleloader-internal:
+        ipv4_address: 172.31.0.2
+      simpleloader-egress:
+        ipv4_address: 172.30.0.2
+        gw_priority: 1
+
+networks:
+  simpleloader-internal:
+    name: simpleloader-internal
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.0.0/24
+  simpleloader-egress:
+    name: simpleloader-egress
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  simpleloader-publish:
+    name: simpleloader-publish
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
