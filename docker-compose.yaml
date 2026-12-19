@@ -21,8 +21,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    pids_limit: 64
-    mem_limit: 1g
+    # The PID cgroup counts threads, not only processes. One MP3 download is
+    # the Go API + yt-dlp (Python threads) + Deno (JS challenge runtime) +
+    # FFmpeg (codec threads); a limit of 64 is reached by two or three
+    # simultaneous downloads and new threads then fail with EAGAIN.
+    pids_limit: 256
+    # Includes the RAM-backed /tmp below (stream and fragment scratch).
+    mem_limit: 2g
     cpus: 2.0
     ulimits:
       nofile:
@@ -111,6 +116,10 @@ services:
     build:
       context: ./backend
       target: egress-proxy
+    environment:
+      GODEBUG: netdns=go+2
+      # Set to "debug" to log every CONNECT and every closed tunnel.
+      EGRESS_LOG_LEVEL: ${EGRESS_LOG_LEVEL:-info}
     init: true
     restart: unless-stopped
     read_only: true
