@@ -12,6 +12,7 @@ import (
 	"github.com/BitCoinOffical/SimpleLoader/internal/security/egressproxy"
 	"github.com/BitCoinOffical/SimpleLoader/internal/security/network"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 func main() {
@@ -28,7 +29,17 @@ func main() {
 		return
 	}
 
-	logger, err := zap.NewProduction()
+	// EGRESS_LOG_LEVEL=debug adds one line per CONNECT request and per
+	// closed tunnel (host, byte counters, why each side ended).
+	var level zapcore.Level
+	if raw := os.Getenv("EGRESS_LOG_LEVEL"); raw != "" {
+		if err := level.UnmarshalText([]byte(raw)); err != nil {
+			log.Fatal("EGRESS_LOG_LEVEL must be debug, info, warn, or error")
+		}
+	}
+	loggerConfig := zap.NewProductionConfig()
+	loggerConfig.Level = zap.NewAtomicLevelAt(level)
+	logger, err := loggerConfig.Build()
 	if err != nil {
 		log.Fatal("failed to initialize logger")
 	}
@@ -37,7 +48,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	proxy, err := egressproxy.StartOn(ctx, network.SystemResolver(), "172.31.0.2:3128")
+	proxy, err := egressproxy.StartOnWithLogger(ctx, network.SystemResolver(), "172.31.0.2:3128", logger)
 	if err != nil {
 		logger.Fatal("failed to start egress proxy", zap.Error(err))
 	}
