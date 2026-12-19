@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -75,8 +76,11 @@ func TestNewAudioDownloadCommandStreamsAudioOnlySource(t *testing.T) {
 	const sourceURL = "https://www.youtube.com/watch?v=example"
 	command := newDownloadCommand(proxyURL, "", true).BuildCommand(context.Background(), sourceURL)
 	joined := strings.Join(command.Args, " ")
-	if !strings.Contains(joined, "--format=bestaudio") && !hasArgumentPair(command.Args, "--format", "bestaudio") {
-		t.Fatalf("audio-only format selector is missing: %v", command.Args)
+	_ = joined
+	// Sources without an audio-only variant (TikTok, Instagram, Pinterest)
+	// must fall back to the combined stream instead of failing.
+	if !hasArgumentValue(command.Args, "--format", "bestaudio/best") && !hasArgumentValue(command.Args, "-f", "bestaudio/best") {
+		t.Fatalf("audio format selector with combined-stream fallback is missing: %v", command.Args)
 	}
 	if !hasArgumentPair(command.Args, "--output", "-") && !hasArgumentPair(command.Args, "-o", "-") {
 		t.Fatalf("audio output is not streamed to stdout: %v", command.Args)
@@ -140,13 +144,19 @@ func TestNewDownloaderUsesRestrictedProxyAndIgnoresConfig(t *testing.T) {
 	const proxyURL = "http://egress-proxy:3128"
 	const sourceURL = "https://www.youtube.com/watch?v=example"
 	command := newDownloader(proxyURL).Output("-").BuildCommand(context.Background(), sourceURL)
-	for _, expected := range []string{"--ignore-config", "--no-plugin-dirs", "--no-remote-components", "--no-update", "--no-exec", "--no-exec-before-download", "--no-playlist", "--no-cache-dir", "--no-part"} {
+	for _, expected := range []string{"--ignore-config", "--no-plugin-dirs", "--no-remote-components", "--no-update", "--no-exec", "--no-exec-before-download", "--no-playlist", "--no-part"} {
 		if !hasArgument(command.Args, expected) {
 			t.Fatalf("downloader arguments do not contain %q: %v", expected, command.Args)
 		}
 	}
 	if !hasArgumentPair(command.Args, "--proxy", proxyURL) {
 		t.Fatalf("downloader arguments do not configure the restricted proxy: %v", command.Args)
+	}
+	if hasArgument(command.Args, "--concurrent-fragments") {
+		t.Fatalf("fragment concurrency must be chosen by the stdout/section builders, not the base downloader: %v", command.Args)
+	}
+	if hasArgument(command.Args, "--no-cache-dir") {
+		t.Fatalf("downloader cache should remain enabled: %v", command.Args)
 	}
 	if !hasArgumentPair(command.Args, "--output", "-") && !hasArgumentPair(command.Args, "-o", "-") {
 		t.Fatalf("downloader arguments do not configure stdout output: %v", command.Args)
@@ -338,6 +348,30 @@ func TestEnrichVideoFormatsPreservesQualityDifferences(t *testing.T) {
 	}
 }
 
+func TestDownloadFileReturnsBadGatewayWhenStreamFailsBeforeFirstByte(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := &VideoHandler{logger: zap.NewNop()}
+	handler.streamer = func(_ context.Context, _ string, _ string, _ bool, _ io.Writer) (int64, error) {
+		return 0, errors.New("upstream CDN rejected the request")
+	}
+
+	engine := gin.New()
+	engine.GET("/api/v1/video/download", handler.DownloadFile)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/video/download?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dtest", nil)
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d; body=%q", response.Code, http.StatusBadGateway, response.Body.String())
+	}
+	if !strings.Contains(response.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("Content-Type = %q, want JSON error", response.Header().Get("Content-Type"))
+	}
+	if response.Body.Len() == 0 {
+		t.Fatal("expected an error response body")
+	}
+}
+
 func TestDownloadFileAudioModeStreamsOnlyAudio(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	called := false
@@ -387,7 +421,8 @@ func TestValidateMediaSection(t *testing.T) {
 		{name: "zero length", start: 10, end: 10, valid: false},
 		{name: "reversed", start: 11, end: 10, valid: false},
 		{name: "too short", start: 10, end: 10.5, valid: false},
-		{name: "over thirty minutes", start: 0, end: maxFragmentDuration + 1, valid: false},
+		{name: "longer than thirty minutes", start: 0, end: 30*60 + 1, valid: true},
+		{name: "whole long recording", start: 0, end: 11 * 60 * 60, valid: true},
 		{name: "over maximum position", start: 0, end: maxVideoPosition + 1, valid: false},
 		{name: "nan", start: math.NaN(), end: 10, valid: false},
 		{name: "infinite", start: 0, end: math.Inf(1), valid: false},
@@ -417,8 +452,9 @@ func TestNewSectionDownloadCommandAddsAudioToVideoOnlyFormat(t *testing.T) {
 	if !ok {
 		t.Fatal("expected valid section")
 	}
-	command := newSectionDownloadCommand("http://egress-proxy:3128", "137", false, section, false, "/tmp/fragment.%(ext)s").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
-	if !hasArgumentValue(command.Args, "--format", "137[acodec!=none]/137+bestaudio") && !hasArgumentValue(command.Args, "-f", "137[acodec!=none]/137+bestaudio") {
+	command := newSectionDownloadCommand("http://egress-proxy:3128", "137", false, section, false, "/tmp/fragment.%(ext)s", "").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
+	const selector = "137[acodec!=none]/137+bestaudio/137"
+	if !hasArgumentValue(command.Args, "--format", selector) && !hasArgumentValue(command.Args, "-f", selector) {
 		t.Fatalf("video-only format must be paired with best audio: %v", command.Args)
 	}
 }
@@ -428,7 +464,7 @@ func TestNewSectionDownloadCommandUsesValidatedSectionWithoutForcedReencoding(t 
 	if !ok {
 		t.Fatal("expected valid section")
 	}
-	command := newSectionDownloadCommand("http://egress-proxy:3128", "137", false, section, false, "/tmp/fragment.%(ext)s").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
+	command := newSectionDownloadCommand("http://egress-proxy:3128", "137", false, section, false, "/tmp/fragment.%(ext)s", "").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
 	if !hasArgumentValue(command.Args, "--download-sections", "*00:00:12.500-00:00:42.750") {
 		t.Fatalf("section range missing from yt-dlp arguments: %v", command.Args)
 	}
@@ -443,12 +479,73 @@ func TestNewSectionDownloadCommandUsesValidatedSectionWithoutForcedReencoding(t 
 	}
 }
 
+func TestPinterestFragmentCommandUsesProxyRefererAndValidatedRange(t *testing.T) {
+	section, ok := validateMediaSection(8, 15)
+	if !ok {
+		t.Fatal("expected valid section")
+	}
+	command := newPinterestFragmentCommand(
+		context.Background(),
+		"http://egress-proxy:3128",
+		"https://v1.pinimg.com/videos/mc/720p/video.mp4",
+		"https://www.pinterest.com/pin/1234567890123456789/",
+		section,
+		false,
+		"/tmp/fragment.mp4",
+	)
+	args := command.Args[1:]
+	for _, pair := range [][2]string{
+		{"-http_proxy", "http://egress-proxy:3128"},
+		{"-referer", "https://www.pinterest.com/pin/1234567890123456789/"},
+		{"-ss", "8.000"},
+		{"-i", "https://v1.pinimg.com/videos/mc/720p/video.mp4"},
+		{"-t", "7.000"},
+		{"-f", "mp4"},
+	} {
+		if !hasArgumentValue(args, pair[0], pair[1]) {
+			t.Errorf("Pinterest FFmpeg args missing %s=%s: %v", pair[0], pair[1], args)
+		}
+	}
+	if hasArgumentValue(args, "-protocol_whitelist", "http,https,tcp,tls,crypto,data,file") {
+		t.Fatal("Pinterest FFmpeg must not enable the local file protocol")
+	}
+	if !hasArgumentValue(args, "-map", "0:v:0") {
+		t.Fatalf("video stream mapping missing: %v", args)
+	}
+	if hasArgument(args, "-avoid_negative_ts") {
+		t.Fatalf("unexpected timestamp shifting can extend copied fragment duration: %v", args)
+	}
+}
+
+func TestPinterestAudioFragmentCommandProducesMP3(t *testing.T) {
+	section, ok := validateMediaSection(8, 15)
+	if !ok {
+		t.Fatal("expected valid section")
+	}
+	command := newPinterestFragmentCommand(
+		context.Background(),
+		"http://egress-proxy:3128",
+		"https://v1.pinimg.com/videos/mc/720p/video.mp4",
+		"https://www.pinterest.com/pin/1234567890123456789/",
+		section,
+		true,
+		"/tmp/fragment.mp3",
+	)
+	args := command.Args[1:]
+	if !hasArgumentValue(args, "-codec:a", "libmp3lame") || !hasArgumentValue(args, "-f", "mp3") {
+		t.Fatalf("Pinterest audio fragment is not configured for MP3: %v", args)
+	}
+	if !hasArgumentValue(args, "-map", "0:a:0") {
+		t.Fatalf("audio stream mapping missing: %v", args)
+	}
+}
+
 func TestNewPreviewCommandLimitsVideoQualityAndReencodesMP4(t *testing.T) {
 	section, ok := validateMediaSection(0, 30)
 	if !ok {
 		t.Fatal("expected valid section")
 	}
-	command := newSectionDownloadCommand("http://egress-proxy:3128", "", false, section, true, "/tmp/preview.%(ext)s").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
+	command := newSectionDownloadCommand("http://egress-proxy:3128", "", false, section, true, "/tmp/preview.%(ext)s", "").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
 	if !hasArgumentValue(command.Args, "--recode-video", "mp4") {
 		t.Fatalf("preview MP4 recoding missing: %v", command.Args)
 	}
@@ -465,9 +562,9 @@ func TestNewAudioPreviewCommandUsesOnlyAudioSource(t *testing.T) {
 	if !ok {
 		t.Fatal("expected valid section")
 	}
-	command := newSectionDownloadCommand("http://egress-proxy:3128", "", true, section, true, "/tmp/preview.%(ext)s").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
-	if !hasArgumentValue(command.Args, "--format", "bestaudio") {
-		t.Fatalf("audio preview must select bestaudio only: %v", command.Args)
+	command := newSectionDownloadCommand("http://egress-proxy:3128", "", true, section, true, "/tmp/preview.%(ext)s", "").BuildCommand(context.Background(), "https://www.youtube.com/watch?v=example")
+	if !hasArgumentValue(command.Args, "--format", "bestaudio/best") {
+		t.Fatalf("audio preview must prefer bestaudio and fall back to the combined stream: %v", command.Args)
 	}
 	if hasArgument(command.Args, "--force-keyframes-at-cuts") {
 		t.Fatalf("audio preview must not force video keyframes: %v", command.Args)
@@ -655,5 +752,25 @@ func TestPreviewFragmentUsesOnlyFirstThirtySecondsOfSelectedRange(t *testing.T) 
 	}
 	if response.Body.String() != "preview-data" {
 		t.Fatalf("preview body = %q", response.Body.String())
+	}
+}
+
+func TestSanitizeProcessDiagnostic(t *testing.T) {
+	input := `ERROR https://www.pinterest.com/pin/123/?token=secret Authorization: Bearer abc123 cookie=session-secret`
+	got := sanitizeProcessDiagnostic(input, 4096)
+	for _, forbidden := range []string{"secret", "abc123", "session-secret", "?token="} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("diagnostic contains sensitive value %q: %s", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, "https://www.pinterest.com/pin/123/") {
+		t.Fatalf("expected sanitized URL path in diagnostic, got %q", got)
+	}
+}
+
+func TestSanitizeProcessDiagnosticTruncates(t *testing.T) {
+	got := sanitizeProcessDiagnostic(strings.Repeat("x", 100), 16)
+	if !strings.HasSuffix(got, "…[truncated]") {
+		t.Fatalf("expected truncation marker, got %q", got)
 	}
 }
