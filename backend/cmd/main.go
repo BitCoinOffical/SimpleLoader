@@ -94,7 +94,11 @@ func newLogger(environment, debugLevel string) (*zap.Logger, error) {
 	}
 
 	var level zapcore.Level
-	if err := level.UnmarshalText([]byte(debugLevel)); err != nil {
+	if environment == string(config.EnvDev) {
+		// Development mode is intentionally verbose; DEBUG_LEVEL cannot
+		// accidentally hide diagnostic events while APP_ENV=dev.
+		level = zap.DebugLevel
+	} else if err := level.UnmarshalText([]byte(debugLevel)); err != nil {
 		return nil, err
 	}
 	loggerConfig.Level = zap.NewAtomicLevelAt(level)
