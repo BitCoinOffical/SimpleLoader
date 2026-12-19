@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09090b">
+
+  <title>Скачать видео из Instagram бесплатно — Simple Loader</title>
+
+  <meta name="description" content="Скачивай доступные публичные видео Instagram по ссылке с помощью Simple Loader. Вставь ссылку и проверь доступность загрузки.">
+
+  <link rel="canonical" href="https://simpleloader.ru/instagram/">
+  <link rel="icon" type="image/png" href="/logo-mark.png">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Simple Loader">
+  <meta property="og:title" content="Скачать видео из Instagram — Simple Loader">
+  <meta property="og:description" content="Скачивай доступные публичные видео Instagram по ссылке с помощью Simple Loader. Вставь ссылку и проверь доступность загрузки.">
+  <meta property="og:url" content="https://simpleloader.ru/instagram/">
+
+  <!-- Twitter Cards -->
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Скачать видео из Instagram — Simple Loader">
+  <meta name="twitter:description" content="Скачивай доступные публичные видео Instagram по ссылке с помощью Simple Loader. Вставь ссылку и проверь доступность загрузки.">
+
+  <!-- Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "Simple Loader",
+    "url": "https://simpleloader.ru/instagram/",
+    "inLanguage": "ru"
+  }
+  </script>
+
+  <link rel="stylesheet" href="/styles.css?v=17">
+  <script src="/app.js?v=17" defer></script>
+</head>
+<body>
+  <div class="site-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="SimpleLoader — главная">
+        <img class="brand-mark" src="/logo-mark.png" alt="" width="42" height="46">
+        <span class="brand-name"><span>simple</span><span>loader</span></span>
+      </a>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="page-title">
+        <div class="hero-copy">
+          <h1 id="page-title"><span class="hero-title-line hero-title-line-top">Скачать видео из Instagram</span><span class="hero-title-line hero-title-line-bottom">быстро и бесплатно</span></h1>
+          <p class="platform-description">Вставь ссылку на доступную публикацию Instagram. Загрузка зависит от публичной доступности материала и ограничений платформы.</p>
+        </div>
+
+        <form class="link-form" id="linkForm" novalidate>
+          <div class="link-rows" id="linkRows" aria-live="polite"></div>
+
+          <button class="add-link-button" id="addLinkButton" type="button" hidden>
+            <span class="add-link-icon" aria-hidden="true">+</span>
+            <span>Добавить ссылку</span>
+          </button>
+
+          <div class="links-footer">
+            <div class="input-tools">
+              <button class="subtle-button" id="pasteButton" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="13" height="16" rx="2"/><path d="M9 5V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1M4 8v11a2 2 0 0 0 2 2h1M10 11h7M10 15h7"/></svg>
+                Вставить из буфера
+              </button>
+              <button class="subtle-button" id="clearButton" type="button">Очистить всё</button>
+            </div>
+
+            <div class="links-footer-right">
+              <span class="link-counter" id="linkCounter">0<span>/ 3</span></span>
+              <button class="download-all-button" id="downloadAllButton" type="submit" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>
+                <span>Скачать всё</span>
+              </button>
+            </div>
+          </div>
+
+          <p class="form-message" id="formMessage" role="status" aria-live="polite"></p>
+        </form>
+
+        <div class="trust-badge">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3 4.5 6v5.5c0 4.4 3 7.7 7.5 9.5 4.5-1.8 7.5-5.1 7.5-9.5V6L12 3Z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span>Безопасно и без регистрации</span>
+        </div>
+      </section>
+
+      <section class="ad-slot" aria-label="Рекламное место"><span class="ad-label">РЕКЛАМА</span></section>
+
+      <section class="platforms-panel" aria-labelledby="platformsTitle">
+        <div class="platforms-heading">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <h2 id="platformsTitle">Поддерживаемые платформы</h2>
+        </div>
+        <div class="platform-grid">
+          <a class="platform-item" href="/youtube/" aria-label="Страница загрузки видео: YouTube"><img class="platform-logo" src="/platforms/youtube.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>YouTube</span></a>
+          <a class="platform-item" href="/tiktok/" aria-label="Страница загрузки видео: TikTok"><img class="platform-logo" src="/platforms/tiktok.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>TikTok</span></a>
+          <a class="platform-item" href="/instagram/" aria-label="Страница загрузки видео: Instagram"><img class="platform-logo" src="/platforms/instagram.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Instagram</span></a>
+          <a class="platform-item" href="/vk/" aria-label="Страница загрузки видео: ВКонтакте"><img class="platform-logo" src="/platforms/vk.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>ВКонтакте</span></a>
+          <a class="platform-item" href="/pinterest/" aria-label="Страница загрузки видео: Pinterest"><img class="platform-logo" src="/platforms/pinterest.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Pinterest</span></a>
+          <a class="platform-item" href="/twitch/" aria-label="Страница загрузки видео: Twitch"><img class="platform-logo" src="/platforms/twitch.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Twitch</span></a>
+        </div>
+      </section>
+    </main>
+
+  
+  <dialog class="fragment-dialog" id="fragmentDialog" aria-labelledby="fragmentDialogTitle">
+    <div class="fragment-dialog-shell">
+      <header class="fragment-dialog-header">
+        <div>
+          <span class="fragment-eyebrow">РЕДАКТОР ФРАГМЕНТА</span>
+          <h2 id="fragmentDialogTitle">Выбери нужный отрывок</h2>
+          <p class="fragment-video-title" id="fragmentVideoTitle"></p>
+        </div>
+        <button class="fragment-close-button" id="fragmentCloseButton" type="button" aria-label="Закрыть">×</button>
+      </header>
+
+      <section class="fragment-preview" aria-label="Предпросмотр выбранного отрывка">
+        <video id="fragmentVideo" controls playsinline preload="none" hidden></video>
+        <audio id="fragmentAudio" controls preload="none" hidden></audio>
+        <p class="fragment-preview-placeholder" id="fragmentPreviewPlaceholder">Выбери начало и конец, затем нажми «Предпросмотр».</p>
+        <p class="fragment-preview-status" id="fragmentPreviewStatus" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="fragment-range-section" aria-label="Временные границы фрагмента">
+        <div class="fragment-time-values">
+          <div class="fragment-time-field">
+            <label for="fragmentStartValue">НАЧАЛО</label>
+            <input id="fragmentStartValue" class="fragment-time-input" type="text" inputmode="text" autocomplete="off" maxlength="8" placeholder="00:00" value="00:00" aria-label="Время начала, формат минуты:секунды или часы:минуты:секунды">
+          </div>
+          <div class="fragment-time-field fragment-time-field-end">
+            <label for="fragmentEndValue">КОНЕЦ</label>
+            <input id="fragmentEndValue" class="fragment-time-input" type="text" inputmode="text" autocomplete="off" maxlength="8" placeholder="01:00" value="01:00" aria-label="Время окончания, формат минуты:секунды или часы:минуты:секунды">
+          </div>
+        </div>
+
+        <div class="fragment-slider-wrap">
+          <input id="fragmentStartSlider" class="fragment-slider fragment-slider-start" type="range" min="0" max="1" step="1" value="0" aria-label="Начало фрагмента">
+          <input id="fragmentEndSlider" class="fragment-slider fragment-slider-end" type="range" min="1" max="1" step="1" value="1" aria-label="Конец фрагмента">
+        </div>
+
+        <div class="fragment-duration-row">
+          <span>Длительность выбранного отрывка</span>
+          <strong id="fragmentSelectedDuration">00:01</strong>
+        </div>
+        <p class="fragment-range-hint">Можно двигать ползунки или вручную вводить время в формате ММ:СС либо ЧЧ:ММ:СС. Минимальная длительность — 1 секунда, максимальной нет: можно выбрать хоть всю запись.</p>
+      </section>
+
+      <footer class="fragment-dialog-actions">
+        <button class="fragment-preview-button" id="fragmentPreviewButton" type="button">Предпросмотр</button>
+        <button class="fragment-apply-button" id="fragmentApplyButton" type="button">Использовать фрагмент</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <footer class="site-footer"><a class="footer-brand" href="/">simpleloader</a></footer>
+  </div>
+</body>
+</html>

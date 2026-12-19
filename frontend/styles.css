@@ -100,7 +100,7 @@ h1 span { color: #a9a9ba; }
 .platforms-heading svg { width: 22px; height: 22px; fill: none; stroke: #efeff3; stroke-width: 1.7; }
 .platforms-heading h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
 .platform-grid { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 13px; }
-.platform-item { min-height: 126px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px solid #24242c; border-radius: 13px; background: #1b1b21; color: #efeff3; font-size: 11px; font-weight: 520; transition: transform .18s ease, border-color .18s ease, background-color .18s ease; transform-origin: center; }
+.platform-item { text-decoration: none; min-height: 126px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px solid #24242c; border-radius: 13px; background: #1b1b21; color: #efeff3; font-size: 11px; font-weight: 520; transition: transform .18s ease, border-color .18s ease, background-color .18s ease; transform-origin: center; }
 .platform-logo { display: block; width: 76px; height: 76px; flex: 0 0 auto; object-fit: contain; border: 0; border-radius: 16px; background: #202027; transition: transform .18s ease; }
 @media (hover: hover) and (pointer: fine) {
   .platform-item:hover { z-index: 1; transform: scale(1.055); border-color: #494955; background: #222229; }
@@ -183,7 +183,10 @@ h1 span { color: #a9a9ba; }
 .row-actions { gap: 8px; }
 .row-fragment-button { min-height: 36px; padding: 0 12px; border: 1px solid #41414c; border-radius: 6px; background: #1d1d24; color: #d4d4dc; font-size: 10px; transition: border-color .15s ease, background .15s ease; }
 .row-fragment-button:hover:not(:disabled) { border-color: #7561a1; background: #282431; }
-.row-fragment-note { margin: 7px 0 0; color: #b7a6df; font-size: 10px; }
+.row-fragment-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 7px 0 0; color: #b7a6df; font-size: 10px; }
+.row-fragment-note-text { min-width: 0; }
+.row-fragment-clear-button { min-height: 26px; padding: 0 10px; border: 1px solid #42424d; border-radius: 6px; background: transparent; color: #b5b5c0; font-size: 10px; transition: color .15s ease, border-color .15s ease, background .15s ease; }
+.row-fragment-clear-button:hover { border-color: #8d5555; background: #2a1d20; color: #f1a3a3; }
 
 .fragment-dialog {
   width: min(760px, calc(100vw - 32px));
@@ -242,6 +245,7 @@ h1 span { color: #a9a9ba; }
 @media (max-width: 520px) {
   .row-actions { display: grid; grid-template-columns: auto auto minmax(0,1fr); }
   .row-fragment-button { grid-column: 1 / -1; width: 100%; min-height: 34px; }
+  .row-fragment-clear-button { min-height: 32px; padding: 0 12px; }
   .row-remove-button { grid-row: 2; }
   .row-mode-select { grid-row: 2; }
   .row-download-button { grid-row: 2; }
@@ -286,4 +290,14 @@ button.is-progressing.has-determinate-progress::after {
 }
 @media (prefers-reduced-motion: reduce) {
   button.is-progressing::after { animation-duration: 2.5s; }
+}
+
+/* Platform landing-page introduction */
+.platform-description {
+  max-width: 680px;
+  margin: 18px auto 0;
+  color: #92929e;
+  font-size: 13px;
+  line-height: 1.65;
+  text-align: center;
 }
