@@ -2,6 +2,7 @@ package egressproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -64,9 +65,17 @@ func TestIsAllowedEgressHost(t *testing.T) {
 		{host: "www.youtube.com", want: true},
 		{host: "rr1.googlevideo.com", want: true},
 		{host: "cdninstagram.com", want: true},
+		{host: "pin.it", want: true},
+		{host: "www.pinterest.com", want: true},
+		{host: "pinterest.ru", want: true},
+		{host: "www.pinterest.ru", want: true},
+		{host: "v.pinimg.com", want: true},
+		{host: "dgeft87wbj63p.cloudfront.net", want: true},
 		{host: "youtube.com.attacker.invalid", want: false},
 		{host: "notyoutube.com", want: false},
 		{host: "attacker.invalid", want: false},
+		{host: "unrelated.cloudfront.net", want: false},
+		{host: "sub.dgeft87wbj63p.cloudfront.net", want: false},
 	}
 
 	for _, tt := range tests {
@@ -365,5 +374,117 @@ func TestTunnelClosesIdleConnections(t *testing.T) {
 		_ = client.Close()
 		_ = upstream.Close()
 		t.Fatal("idle tunnel was not closed")
+	}
+}
+
+func TestTunnelPreservesResponseAfterClientHalfClose(t *testing.T) {
+	upstreamListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstreamListener.Close()
+
+	clientListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientListener.Close()
+
+	clientConn, err := net.Dial("tcp", clientListener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientConn.Close()
+
+	proxyClient, err := clientListener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyClient.Close()
+
+	proxyUpstream, err := net.Dial("tcp", upstreamListener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyUpstream.Close()
+
+	requestReceived := make(chan string, 1)
+	response := bytes.Repeat([]byte("segment-data-"), 32*1024)
+	serverErr := make(chan error, 1)
+	go func() {
+		serverConn, acceptErr := upstreamListener.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+		defer serverConn.Close()
+
+		request, readErr := io.ReadAll(serverConn)
+		if readErr != nil {
+			serverErr <- readErr
+			return
+		}
+		requestReceived <- string(request)
+
+		// The server responds only after observing the client's FIN. A short
+		// delay makes the half-close ordering deterministic: the proxy must
+		// keep the reverse direction open while the server prepares its reply.
+		time.Sleep(50 * time.Millisecond)
+		written, writeErr := io.Copy(serverConn, bytes.NewReader(response))
+		if writeErr == nil && written != int64(len(response)) {
+			writeErr = io.ErrShortWrite
+		}
+		serverErr <- writeErr
+	}()
+
+	tunnelDone := make(chan struct{})
+	go func() {
+		tunnelWithTimeout(proxyClient, proxyUpstream, bufio.NewReader(proxyClient), 2*time.Second)
+		close(tunnelDone)
+	}()
+
+	wantRequest := "request-body"
+	if _, err := io.WriteString(clientConn, wantRequest); err != nil {
+		t.Fatal(err)
+	}
+	if tcp, ok := clientConn.(*net.TCPConn); ok {
+		if err := tcp.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	select {
+	case gotRequest := <-requestReceived:
+		if gotRequest != wantRequest {
+			t.Fatalf("upstream request = %q, want %q", gotRequest, wantRequest)
+		}
+	case err := <-serverErr:
+		t.Fatalf("upstream did not receive request: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream did not observe client half-close")
+	}
+
+	_ = clientConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	gotResponse, readErr := io.ReadAll(clientConn)
+	if readErr != nil {
+		t.Fatalf("read response: %v", readErr)
+	}
+	if !bytes.Equal(gotResponse, response) {
+		t.Fatalf("response length = %d, want %d", len(gotResponse), len(response))
+	}
+
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			t.Fatalf("upstream write failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream response did not finish")
+	}
+
+	select {
+	case <-tunnelDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tunnel did not close after both directions completed")
 	}
 }
