@@ -1,5 +1,13 @@
 (() => {
   const maxLinks = 3;
+  // The server accepts fragment positions up to 48 hours (the longest Twitch
+  // recording); the fragment length itself is not limited.
+  const maxFragmentPosition = 48 * 60 * 60;
+  // Up to these lengths the server assembles the fragment first and reports
+  // its size, so the page can show progress and a precise error. Longer
+  // fragments are streamed straight into the browser's download manager and
+  // never held in page memory.
+  const assembledFragmentSeconds = { audio: 60 * 60, video: 10 * 60 };
   const allowedHosts = new Set([
     'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
     'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
@@ -228,8 +236,13 @@
     qualityWrap.append(qualityLabel, qualitySelect);
     qualityWrap.hidden = true;
 
-    const fragmentNote = createElement('p', 'row-fragment-note');
+    const fragmentNote = createElement('div', 'row-fragment-note');
     fragmentNote.hidden = true;
+    const fragmentNoteText = createElement('span', 'row-fragment-note-text');
+    const fragmentClearButton = createElement('button', 'row-fragment-clear-button', 'Убрать фрагмент');
+    fragmentClearButton.type = 'button';
+    fragmentClearButton.title = 'Скачать видео целиком, без обрезки';
+    fragmentNote.append(fragmentNoteText, fragmentClearButton);
 
     details.append(status, info, qualityWrap, fragmentNote);
     root.append(main, details);
@@ -243,6 +256,8 @@
     row.downloadButton = downloadButton;
     row.fragmentButton = fragmentButton;
     row.fragmentNote = fragmentNote;
+    row.fragmentNoteText = fragmentNoteText;
+    row.fragmentClearButton = fragmentClearButton;
     row.status = status;
     row.info = info;
     row.thumbnail = thumbnail;
@@ -285,6 +300,7 @@
 
     removeButton.addEventListener('click', () => { flashButtonProgress(removeButton); removeRow(row); });
     fragmentButton.addEventListener('click', () => { flashButtonProgress(fragmentButton); openFragmentDialog(row); });
+    fragmentClearButton.addEventListener('click', () => clearFragment(row));
     modeSelect.addEventListener('change', () => {
       if (activeFragmentRow === row) fragmentDialog.close();
       row.mode = modeSelect.value;
@@ -306,6 +322,29 @@
     return row;
   }
 
+  function renderFragmentNote(row) {
+    const visible = Boolean(row.section) && row.infoStatus === 'success';
+    row.fragmentNote.hidden = !visible;
+    row.fragmentNoteText.textContent = row.section
+      ? `Выбран фрагмент: ${formatTime(row.section.start)} — ${formatTime(row.section.end)}`
+      : '';
+  }
+
+  function clearFragment(row) {
+    if (!row.section) return;
+    if (activeFragmentRow === row) fragmentDialog.close();
+    row.section = null;
+    renderFragmentNote(row);
+    if (row.infoStatus === 'success') {
+      row.status.className = 'row-status is-success';
+      row.status.textContent = row.mode === 'audio'
+        ? 'Фрагмент убран. MP3 скачается целиком.'
+        : 'Фрагмент убран. Видео скачается целиком.';
+    }
+    updateInterface();
+    row.fragmentButton.focus();
+  }
+
   function invalidateRowInfo(row) {
     row.requestSerial += 1;
     if (row.infoTimer) window.clearTimeout(row.infoTimer);
@@ -319,7 +358,7 @@
     row.section = null;
     row.fragmentButton.hidden = true;
     row.fragmentButton.textContent = 'Выбрать фрагмент';
-    row.fragmentNote.hidden = true;
+    renderFragmentNote(row);
     if (activeFragmentRow === row) fragmentDialog.close();
     row.info.hidden = true;
     row.thumbnail.hidden = true;
@@ -518,12 +557,7 @@
     if (distinctQualityCount > 0) details.push(`${distinctQualityCount} вариантов качества`);
     row.meta.textContent = details.join(' · ') || 'Информация о качестве недоступна';
     row.fragmentButton.hidden = !Number.isFinite(data.duration) || data.duration < 1 || data.is_live === true;
-    if (row.section) {
-      row.fragmentNote.hidden = false;
-      row.fragmentNote.textContent = `Выбран фрагмент: ${formatTime(row.section.start)} — ${formatTime(row.section.end)}`;
-    } else {
-      row.fragmentNote.hidden = true;
-    }
+    renderFragmentNote(row);
     row.info.hidden = false;
 
     const thumbnail = safeThumbnailURL(data.thumbnail);
@@ -550,7 +584,7 @@
     row.info.hidden = true;
     row.qualityWrap.hidden = true;
     row.fragmentButton.hidden = true;
-    row.fragmentNote.hidden = true;
+    renderFragmentNote(row);
     updateInterface();
   }
 
@@ -653,7 +687,7 @@
     }
   }
 
-  function buildDownloadURL(row) {
+  function buildDownloadURL(row, delivery = '') {
     const parsed = normalizeURL(row.input.value);
     if (!parsed.url) return '';
     const endpoint = new URL('/api/v1/video/download', window.location.origin);
@@ -668,6 +702,7 @@
     if (row.section) {
       endpoint.searchParams.set('start', String(row.section.start));
       endpoint.searchParams.set('end', String(row.section.end));
+      if (delivery) endpoint.searchParams.set('delivery', delivery);
     }
     return endpoint.href;
   }
@@ -687,14 +722,25 @@
         redirect: 'error',
         headers: { Accept: row.mode === 'audio' ? 'audio/mpeg, application/json' : 'application/octet-stream, application/json' }
       });
-      if (!response.ok) {
+      const responseType = (response.headers.get('Content-Type') || '').split(';', 1)[0].trim().toLowerCase();
+      const unexpectedAudioType = row.mode === 'audio' && responseType !== 'audio/mpeg';
+      if (!response.ok || unexpectedAudioType) {
         let payload = {};
-        try { payload = await response.json(); } catch { /* response may not contain JSON */ }
+        try { payload = await response.clone().json(); } catch { /* response may not contain JSON */ }
+        if (response.status === 413 && payload.code === 'fragment_needs_stream') {
+          // Too large to assemble on the server: hand it to the browser as a stream.
+          streamFragment(row);
+          return;
+        }
         throw new Error(typeof payload.error === 'string' ? payload.error : `Не удалось скачать фрагмент (HTTP ${response.status}).`);
       }
 
       const blob = await readResponseBlob(response, button);
       if (!blob.size) throw new Error('Сервер вернул пустой файл. Попробуй другой отрывок.');
+      const declaredLength = Number(response.headers.get('Content-Length'));
+      if (Number.isFinite(declaredLength) && declaredLength > 0 && blob.size !== declaredLength) {
+        throw new Error('Файл передан не полностью. Повтори загрузку.');
+      }
 
       const disposition = response.headers.get('Content-Disposition') || '';
       const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
@@ -721,6 +767,37 @@
     }
   }
 
+  // The download attribute makes the browser treat the click as a download
+  // request instead of a page navigation. A plain navigation is aborted by
+  // the next click (another row, a repeated click) while the server is
+  // still preparing the first byte, which the API sees as a cancelled
+  // request with zero bytes sent.
+  function startBrowserDownload(href) {
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = '';
+    link.hidden = true;
+    link.rel = 'noopener';
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  function fragmentIsAssembled(row) {
+    if (!row.section) return false;
+    const limit = row.mode === 'audio' ? assembledFragmentSeconds.audio : assembledFragmentSeconds.video;
+    return row.section.end - row.section.start <= limit;
+  }
+
+  function streamFragment(row) {
+    const href = buildDownloadURL(row, 'stream');
+    if (!href) return;
+    startBrowserDownload(href);
+    flashButtonProgress(row.downloadButton, 1500);
+    row.status.className = 'row-status is-success';
+    row.status.textContent = 'Фрагмент большой, поэтому передаётся потоком. Ход скачивания — в загрузках браузера; размер заранее неизвестен.';
+  }
+
   function triggerDownload(row) {
     if (!row || row.infoStatus !== 'success') return false;
     const href = buildDownloadURL(row);
@@ -730,17 +807,12 @@
     }
 
     if (row.section) {
-      void downloadFragment(row, href);
+      if (fragmentIsAssembled(row)) void downloadFragment(row, href);
+      else streamFragment(row);
       return true;
     }
 
-    const link = document.createElement('a');
-    link.href = href;
-    link.hidden = true;
-    link.rel = 'noopener';
-    document.body.append(link);
-    link.click();
-    link.remove();
+    startBrowserDownload(href);
     flashButtonProgress(row.downloadButton, 1500);
 
     row.status.className = 'row-status is-success';
@@ -792,14 +864,7 @@
     }
 
     setButtonProgress(downloadAllButton, true);
-    const href = buildBatchDownloadURL(filledRows);
-    const link = document.createElement('a');
-    link.href = href;
-    link.hidden = true;
-    link.rel = 'noopener';
-    document.body.append(link);
-    link.click();
-    link.remove();
+    startBrowserDownload(buildBatchDownloadURL(filledRows));
     window.setTimeout(() => setButtonProgress(downloadAllButton, false), 1500);
 
     filledRows.forEach((row) => {
@@ -883,7 +948,7 @@
   function selectedFragmentRange() {
     const start = Number(fragmentStartSlider.value);
     const end = Number(fragmentEndSlider.value);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start < 1 || end - start > 1800) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start < 1) {
       return null;
     }
     return { start, end };
@@ -892,8 +957,6 @@
   function refreshFragmentRange(changed) {
     let start = Number(fragmentStartSlider.value);
     let end = Number(fragmentEndSlider.value);
-    if (changed === 'start' && end - start > 1800) end = start + 1800;
-    if (changed === 'end' && end - start > 1800) start = end - 1800;
     if (end <= start) {
       if (changed === 'start') end = start + 1;
       else start = Math.max(0, end - 1);
@@ -916,7 +979,7 @@
       return;
     }
     activeFragmentRow = row;
-    const maximum = Math.max(1, Math.min(Math.floor(duration), 24 * 60 * 60));
+    const maximum = Math.max(1, Math.min(Math.floor(duration), maxFragmentPosition));
     fragmentStartSlider.min = '0';
     fragmentStartSlider.max = String(Math.max(0, maximum - 1));
     fragmentEndSlider.min = '1';
@@ -1028,8 +1091,7 @@
       return;
     }
     activeFragmentRow.section = range;
-    activeFragmentRow.fragmentNote.hidden = false;
-    activeFragmentRow.fragmentNote.textContent = `Выбран фрагмент: ${formatTime(range.start)} — ${formatTime(range.end)}`;
+    renderFragmentNote(activeFragmentRow);
     activeFragmentRow.fragmentButton.textContent = 'Изменить фрагмент';
     activeFragmentRow.status.className = 'row-status is-success';
     activeFragmentRow.status.textContent = 'Фрагмент выбран. Можно скачивать.';
