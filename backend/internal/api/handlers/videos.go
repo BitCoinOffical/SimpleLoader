@@ -13,8 +13,10 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BitCoinOffical/SimpleLoader/internal/api/validators"
 	"github.com/BitCoinOffical/SimpleLoader/internal/domain/models"
@@ -27,21 +29,31 @@ const (
 	infoTimeout             = 45 * time.Second
 	downloadTimeout         = 20 * time.Minute
 	fragmentDownloadTimeout = 45 * time.Minute
-	previewTimeout          = 3 * time.Minute
-	maxDownloadBytes        = int64(1 << 30)
-	maxPreviewBytes         = int64(24 << 20)
-	maxFormatsInReply       = 100
-	maxInfoBytes            = int64(4 << 20)
-	maxStderrBytes          = 16 << 10
-	maxFragmentDuration     = 30 * 60.0
-	maxVideoPosition        = 24 * 60 * 60.0
-	previewDuration         = 30.0
+	// A streamed fragment has no length limit, so its time limit is the same
+	// as for a batch archive and stays below the HTTP server write timeout.
+	sectionStreamTimeout = 140 * time.Minute
+	previewTimeout       = 3 * time.Minute
+	maxDownloadBytes     = int64(1 << 30)
+	maxPreviewBytes      = int64(24 << 20)
+	maxFormatsInReply    = 100
+	maxInfoBytes         = int64(4 << 20)
+	maxStderrBytes       = 16 << 10
+	// Twitch keeps recordings of up to 48 hours.
+	maxVideoPosition = 48 * 60 * 60.0
+	// Fragments up to these lengths are first assembled in the RAM-backed
+	// scratch directory, which yields a regular seekable file with a known
+	// size. Anything longer is streamed and never touches the scratch space.
+	preparedAudioSectionSeconds = 60 * 60.0
+	preparedVideoSectionSeconds = 10 * 60.0
+	previewDuration             = 30.0
 )
 
 var formatIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 type mediaStreamer func(context.Context, string, string, bool, io.Writer) (int64, error)
 type sectionMediaStreamer func(context.Context, string, string, bool, *mediaSection, bool, io.Writer) (int64, error)
+
+type liveSectionStreamer func(context.Context, string, string, bool, *mediaSection, io.Writer) (int64, error)
 
 type mediaSection struct {
 	Start float64
@@ -51,14 +63,17 @@ type mediaSection struct {
 type VideoHandler struct {
 	logger          *zap.Logger
 	proxyURL        string
+	pinterest       *pinterestExtractor
 	streamer        mediaStreamer
 	sectionStreamer sectionMediaStreamer
+	liveSection     liveSectionStreamer
 }
 
 func NewVideoHandler(logger *zap.Logger, proxyURL string) *VideoHandler {
-	handler := &VideoHandler{logger: logger, proxyURL: proxyURL}
+	handler := &VideoHandler{logger: logger, proxyURL: proxyURL, pinterest: newPinterestExtractor(proxyURL)}
 	handler.streamer = handler.streamDownloadedMedia
 	handler.sectionStreamer = handler.streamDownloadedSection
+	handler.liveSection = handler.streamSectionLive
 	return handler
 }
 
@@ -143,6 +158,17 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		return
 	}
 
+	if isPinterestURL(videoURL) {
+		pin, err := h.pinterest.extract(ctx, videoURL)
+		if err != nil {
+			h.logger.Warn("Pinterest metadata extraction failed", zap.Error(err))
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить публичные данные этого пина. Возможно, публикация недоступна без входа или Pinterest временно ограничил запросы."})
+			return
+		}
+		c.JSON(http.StatusOK, pinterestVideoModel(pin))
+		return
+	}
+
 	cmd := newDownloader(h.proxyURL).DumpJSON().BuildCommand(ctx, videoURL)
 	prepareDownloaderProcess(cmd)
 	stdout, err := cmd.StdoutPipe()
@@ -176,12 +202,31 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 	waitErr := cmd.Wait()
 	close(processFinished)
 	if exceeded || readErr != nil || waitErr != nil || ctx.Err() != nil {
-		h.logger.Warn("Video metadata extraction failed",
+		fields := []zap.Field{
 			zap.Bool("size_limit_exceeded", exceeded),
 			zap.Bool("read_failed", readErr != nil),
 			zap.Bool("process_failed", waitErr != nil),
 			zap.Int("stderr_bytes", stderr.Len()),
-		)
+			zap.Int("stdout_bytes", len(output)),
+			zap.Bool("request_cancelled_or_timed_out", ctx.Err() != nil),
+		}
+		if h.logger.Core().Enabled(zap.DebugLevel) {
+			if waitErr != nil {
+				fields = append(fields, zap.Error(waitErr))
+			}
+			if readErr != nil {
+				fields = append(fields, zap.NamedError("stdout_read_error", readErr))
+			}
+			if ctx.Err() != nil {
+				fields = append(fields, zap.NamedError("context_error", ctx.Err()))
+			}
+			if diagnostic := sanitizeProcessDiagnostic(stderr.String(), 4096); diagnostic != "" {
+				fields = append(fields, zap.String("yt_dlp_stderr", diagnostic))
+			}
+			h.logger.Debug("Video metadata extraction diagnostics", fields...)
+		} else {
+			h.logger.Warn("Video metadata extraction failed", fields...)
+		}
 		c.JSON(http.StatusBadGateway, gin.H{"error": "Ой, что-то сломалось. Не удалось получить информацию о видео. Попробуйте позже."})
 		return
 	}
@@ -246,7 +291,7 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 
 	section, sectionOK := parseSectionQuery(c)
 	if !sectionOK {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Проверь время начала и конца фрагмента. Максимальная длина — 30 минут."})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Проверь время начала и конца фрагмента: конец должен быть позже начала минимум на секунду."})
 		return
 	}
 
@@ -276,16 +321,40 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 	} else {
 		ext = normalizeVideoExtension(ext)
 	}
+	delivery, ok := optionalSingleQueryValue(c, "delivery")
+	if !ok || (delivery != "file" && delivery != "stream" && delivery != "") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Некорректный способ передачи файла."})
+		return
+	}
 	if !h.validateSourceURL(c, videoURL) {
 		return
 	}
 
+	// Short fragments are assembled first (regular file, known size); long
+	// ones, and any fragment the client asks to stream, go straight from the
+	// downloader to the response.
+	streamSection := section != nil && h.liveSection != nil && !isPinterestURL(videoURL) &&
+		(delivery == "stream" || !sectionFitsScratch(section, audioOnly))
+
 	timeout := downloadTimeout
-	if section != nil {
+	if streamSection {
+		timeout = sectionStreamTimeout
+	} else if section != nil {
 		timeout = fragmentDownloadTimeout
 	}
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
+
+	mediaURL, referer, isPinterestMedia, resolveErr := h.resolvePinterestMedia(ctx, videoURL, formatID)
+	if resolveErr != nil {
+		h.logger.Warn("Pinterest media resolution failed", zap.Error(resolveErr))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить публичный видеофайл Pinterest. Проверь ссылку или повтори попытку позже."})
+		return
+	}
+	if !isPinterestMedia {
+		mediaURL = videoURL
+	}
 
 	if audioOnly {
 		c.Header("Content-Type", "audio/mpeg")
@@ -309,41 +378,157 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 
 	var written int64
 	var err error
+	if streamSection && !isPinterestMedia {
+		if !audioOnly {
+			// The streamed fragment is repackaged as fragmented MP4.
+			c.Header("Content-Type", "video/mp4")
+			c.Header("Content-Disposition", `attachment; filename="simpleloader-fragment.mp4"`)
+		}
+		written, err = h.liveSection(ctx, videoURL, formatID, audioOnly, section, c.Writer)
+		h.finishStream(c, ctx, "Fragment stream did not complete successfully", err, written, started)
+		return
+	}
 	if section != nil {
-		if h.sectionStreamer == nil {
+		if h.sectionStreamer == nil && !isPinterestMedia {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Обрезка временно недоступна. Попробуй позже."})
 			return
 		}
-		written, err = h.sectionStreamer(ctx, videoURL, formatID, audioOnly, section, false, c.Writer)
+		if isPinterestMedia {
+			written, err = h.streamDownloadedSectionWithReferer(ctx, mediaURL, "", audioOnly, section, false, referer, c.Writer)
+		} else {
+			written, err = h.sectionStreamer(ctx, videoURL, formatID, audioOnly, section, false, c.Writer)
+		}
 		if err != nil && !c.Writer.Written() {
+			if h.logger != nil {
+				h.logger.Warn("Fragment preparation failed", streamFailureFields(c, ctx, err, written, started)...)
+			}
 			c.Writer.Header().Del("Content-Disposition")
 			c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 			if errors.Is(err, errSectionSizeLimit) {
-				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Выбранный фрагмент слишком большой для обработки на сервере. Уменьши его длину или выбери более низкое качество."})
+				// The site retries such a request with delivery=stream.
+				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"code": "fragment_needs_stream", "error": "Фрагмент слишком большой для предварительной сборки на сервере. Его можно скачать потоком."})
 			} else {
 				c.JSON(http.StatusBadGateway, gin.H{"error": "Ой, не удалось подготовить фрагмент. Попробуй другой отрывок или повтори позже."})
 			}
 			return
 		}
-		if err != nil && h.logger != nil {
-			h.logger.Warn("Fragment stream did not complete successfully", zap.Int64("bytes_written", written), zap.Bool("request_cancelled", ctx.Err() != nil))
+		if err != nil {
+			if h.logger != nil {
+				h.logger.Warn("Fragment stream did not complete successfully", streamFailureFields(c, ctx, err, written, started)...)
+			}
+			abortResponse(c)
 		}
 		return
 	}
-	c.Status(http.StatusOK)
 	if section == nil {
-		if h.streamer == nil {
-			h.logger.Error("Media stream function is unavailable")
+		if h.streamer == nil && !isPinterestMedia {
+			if h.logger != nil {
+				h.logger.Error("Media stream function is unavailable")
+			}
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Загрузка временно недоступна. Попробуй позже."})
 			return
 		}
-		written, err = h.streamer(ctx, videoURL, formatID, audioOnly, c.Writer)
+		if isPinterestMedia {
+			written, err = h.streamDownloadedMediaWithReferer(ctx, mediaURL, "", audioOnly, referer, c.Writer)
+		} else {
+			written, err = h.streamer(ctx, videoURL, formatID, audioOnly, c.Writer)
+		}
 	}
-	if err != nil {
-		h.logger.Warn("Media stream did not complete successfully",
-			zap.Int64("bytes_written", written),
-			zap.Bool("request_cancelled", ctx.Err() != nil),
-		)
+	h.finishStream(c, ctx, "Media stream did not complete successfully", err, written, started)
+}
+
+// finishStream reports a stream that produced nothing or broke off.
+//
+// Before the first byte the client gets a real JSON gateway error. After
+// that the status line is already sent, so the only honest signal left is to
+// drop the connection without the terminating chunk: the browser then marks
+// the download as failed instead of presenting a truncated file as complete.
+func (h *VideoHandler) finishStream(c *gin.Context, ctx context.Context, message string, err error, written int64, started time.Time) {
+	if err == nil && written > 0 {
+		return
 	}
+	if err == nil {
+		err = errors.New("media stream completed without producing data")
+	}
+	if h.logger != nil {
+		h.logger.Warn(message, streamFailureFields(c, ctx, err, written, started)...)
+	}
+	if !c.Writer.Written() {
+		c.Writer.Header().Del("Content-Disposition")
+		c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить медиапоток. Попробуй повторить загрузку позже."})
+		return
+	}
+	abortResponse(c)
+}
+
+// abortResponse closes the client connection of a response that has already
+// been started. Response writers without connection access (tests, HTTP/2)
+// are left alone.
+func abortResponse(c *gin.Context) {
+	defer func() { _ = recover() }()
+	hijacker, ok := c.Writer.(http.Hijacker)
+	if !ok {
+		return
+	}
+	if connection, _, err := hijacker.Hijack(); err == nil {
+		_ = connection.Close()
+	}
+}
+
+// sectionFitsScratch reports whether a fragment is short enough to be
+// assembled in the scratch directory before it is sent.
+func sectionFitsScratch(section *mediaSection, audioOnly bool) bool {
+	if section == nil {
+		return false
+	}
+	length := section.End - section.Start
+	if audioOnly {
+		return length <= preparedAudioSectionSeconds
+	}
+	return length <= preparedVideoSectionSeconds
+}
+
+// streamFailureFields records who ended a download. "context canceled" alone
+// is ambiguous, so the log states explicitly whether the HTTP client (browser
+// or a reverse proxy in front of the API) dropped the connection, whether the
+// server-side time limit expired, or whether the downloader itself failed
+// while the client was still connected.
+func streamFailureFields(c *gin.Context, ctx context.Context, err error, written int64, started time.Time) []zap.Field {
+	clientGone := c != nil && c.Request != nil && errors.Is(c.Request.Context().Err(), context.Canceled)
+	timedOut := ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+	cause := "downloader_failed"
+	switch {
+	case timedOut:
+		cause = "server_time_limit"
+	case clientGone:
+		cause = "client_disconnected"
+	}
+	return []zap.Field{
+		zap.Error(err),
+		zap.String("cause", cause),
+		zap.Int64("bytes_written", written),
+		zap.Bool("request_cancelled", ctx != nil && ctx.Err() != nil),
+		zap.Bool("client_disconnected", clientGone),
+		zap.Bool("timed_out", timedOut),
+		zap.Duration("elapsed", time.Since(started)),
+	}
+}
+
+// processFailureDetail renders the exit status and a sanitized, bounded tail
+// of stderr for an external process. URLs lose their query strings and
+// credentials are redacted by sanitizeProcessDiagnostic.
+func processFailureDetail(name string, waitErr error, stderr fmt.Stringer) string {
+	var detail strings.Builder
+	if waitErr != nil {
+		detail.WriteString("; " + name + " exit: " + waitErr.Error())
+	}
+	if stderr != nil {
+		if diagnostic := diagnosticTail(stderr.String(), 2048); diagnostic != "" {
+			detail.WriteString("; " + name + " stderr: " + diagnostic)
+		}
+	}
+	return detail.String()
 }
 
 func (h *VideoHandler) PreviewFragment(c *gin.Context) {
@@ -370,7 +555,7 @@ func (h *VideoHandler) PreviewFragment(c *gin.Context) {
 	if !h.validateSourceURL(c, videoURL) {
 		return
 	}
-	if h.sectionStreamer == nil {
+	if h.sectionStreamer == nil && !isPinterestURL(videoURL) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Предпросмотр временно недоступен. Попробуй позже."})
 		return
 	}
@@ -382,14 +567,34 @@ func (h *VideoHandler) PreviewFragment(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), previewTimeout)
 	defer cancel()
 
+	mediaURL, referer, isPinterestMedia, resolveErr := h.resolvePinterestMedia(ctx, videoURL, "")
+	if resolveErr != nil {
+		h.logger.Warn("Pinterest preview resolution failed", zap.Error(resolveErr))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить публичное видео Pinterest для предпросмотра."})
+		return
+	}
+	if !isPinterestMedia {
+		mediaURL = videoURL
+	}
+
 	var preview bytes.Buffer
-	written, err := h.sectionStreamer(ctx, videoURL, "", audioOnly, &previewSection, true, &preview)
+	var written int64
+	var err error
+	if isPinterestMedia {
+		written, err = h.streamDownloadedSectionWithReferer(ctx, mediaURL, "", audioOnly, &previewSection, true, referer, &preview)
+	} else {
+		written, err = h.sectionStreamer(ctx, videoURL, "", audioOnly, &previewSection, true, &preview)
+	}
 	if err != nil || ctx.Err() != nil {
 		if h.logger != nil {
-			h.logger.Warn("Fragment preview did not complete",
+			fields := []zap.Field{
 				zap.Int64("bytes_written", written),
 				zap.Bool("request_cancelled", ctx.Err() != nil),
-			)
+			}
+			if err != nil {
+				fields = append(fields, zap.Error(err))
+			}
+			h.logger.Warn("Fragment preview did not complete", fields...)
 		}
 		if errors.Is(err, errSectionSizeLimit) {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Предпросмотр слишком большой. Попробуй более короткий фрагмент."})
@@ -440,7 +645,7 @@ func validateMediaSection(start, end float64) (*mediaSection, bool) {
 	if math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(end) || math.IsInf(end, 0) {
 		return nil, false
 	}
-	if start < 0 || end <= start || end > maxVideoPosition || end-start < 1 || end-start > maxFragmentDuration {
+	if start < 0 || end <= start || end > maxVideoPosition || end-start < 1 {
 		return nil, false
 	}
 	return &mediaSection{Start: math.Round(start*1000) / 1000, End: math.Round(end*1000) / 1000}, true
@@ -480,13 +685,40 @@ func parseDownloadMode(value string) (bool, bool) {
 	}
 }
 
+// streamConcurrentFragments is deliberately 1 for downloads piped to stdout.
+// yt-dlp downloads fragments ahead of the consumer when several workers are
+// used; with a slow client the finished fragments pile up in the scratch
+// directory (RAM-backed tmpfs) faster than they can be streamed. One worker
+// gives natural back-pressure: at most one fragment exists at any time.
+const (
+	streamConcurrentFragments  = 1
+	sectionConcurrentFragments = 4
+)
+
+// audioFormatSelector prefers an audio-only stream and falls back to the best
+// combined stream. TikTok, Instagram, Pinterest and many VK videos have no
+// audio-only variant, so a bare "bestaudio" fails there before any byte is
+// produced. FFmpeg extracts the audio track from either kind of input.
+const audioFormatSelector = "bestaudio/best"
+
+// videoFormatSelector keeps the exact quality the user selected and makes
+// sure the result has sound:
+//  1. the selected format when it already contains audio (Twitch, TikTok...);
+//  2. otherwise the selected video-only format merged with the best audio
+//     (high-resolution YouTube);
+//  3. otherwise the selected format as is (audio codec unknown, or the source
+//     has no separate audio at all).
+func videoFormatSelector(formatID string) string {
+	return formatID + "[acodec!=none]/" + formatID + "+bestaudio/" + formatID
+}
+
 func newDownloadCommand(proxyURL, formatID string, audioOnly bool) *ytdlp.Command {
-	command := newDownloader(proxyURL).Output("-")
+	command := newDownloader(proxyURL).Output("-").ConcurrentFragments(streamConcurrentFragments)
 	if audioOnly {
-		return command.Format("bestaudio")
+		return command.Format(audioFormatSelector)
 	}
 	if formatID != "" {
-		command.Format(formatID)
+		command.Format(videoFormatSelector(formatID))
 	}
 	return command
 }
@@ -519,10 +751,8 @@ func newDownloader(proxyURL string) *ytdlp.Command {
 		NoExecBeforeDownload().
 		Proxy(proxyURL).
 		SocketTimeout(15).
-		ConcurrentFragments(1).
 		NoPlaylist().
-		HLSPreferNative().
-		NoCacheDir().
+		Downloader("m3u8:native").
 		NoPart().
 		NoColors().
 		Quiet().
@@ -575,6 +805,77 @@ func readCapped(reader io.Reader, limit int64) ([]byte, bool, error) {
 		return data[:limit], true, nil
 	}
 	return data, false, err
+}
+
+// sanitizeProcessDiagnostic keeps development diagnostics useful without logging
+// credentials, query strings, or unbounded output from an external process.
+var (
+	// The optional scheme keeps "Authorization: Bearer <value>" from leaking
+	// the value that follows the scheme word.
+	credentialPattern = regexp.MustCompile(`(?i)(authorization|cookie|set-cookie|token|access_token|refresh_token|api[_-]?key|password)(\s*[:=]\s*)((?:bearer|basic|digest|oauth)\s+)?([^\s,;]+)`)
+	urlPattern        = regexp.MustCompile(`https?://[^\s"'<>]+`)
+)
+
+func sanitizeProcessDiagnostic(value string, maxBytes int) string {
+	value = strings.ToValidUTF8(value, "�")
+	value = credentialPattern.ReplaceAllString(value, "$1$2[REDACTED]")
+	value = urlPattern.ReplaceAllStringFunc(value, func(raw string) string {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			return "[URL_REDACTED]"
+		}
+		parsed.User = nil
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		return parsed.String()
+	})
+	value = strings.TrimSpace(value)
+	if len(value) > maxBytes {
+		for len(value) > maxBytes {
+			_, size := utf8.DecodeLastRuneInString(value)
+			value = value[:len(value)-size]
+		}
+		value += "…[truncated]"
+	}
+	return value
+}
+
+// diagnosticTail sanitizes process output and keeps its end: the reason a
+// downloader or FFmpeg gave up is in the last lines, after any warnings.
+func diagnosticTail(value string, maxBytes int) string {
+	value = sanitizeProcessDiagnostic(value, len(value)+1)
+	if len(value) <= maxBytes {
+		return value
+	}
+	value = value[len(value)-maxBytes:]
+	for len(value) > 0 && !utf8.RuneStart(value[0]) {
+		value = value[1:]
+	}
+	return "[earlier output omitted]…" + value
+}
+
+// tailBuffer keeps the last limit bytes written to it. FFmpeg can print many
+// warnings before the error that ends a long download.
+type tailBuffer struct {
+	mu    sync.Mutex
+	data  []byte
+	limit int
+}
+
+func (b *tailBuffer) Write(value []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data = append(b.data, value...)
+	if excess := len(b.data) - b.limit; excess > 0 {
+		b.data = append(b.data[:0], b.data[excess:]...)
+	}
+	return len(value), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.data)
 }
 
 type cappedBuffer struct {
