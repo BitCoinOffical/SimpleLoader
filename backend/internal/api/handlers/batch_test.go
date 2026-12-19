@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -214,5 +215,26 @@ func TestDownloadAllRejectsIncompleteSection(t *testing.T) {
 	engine.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusBadRequest)
+	}
+}
+
+func TestNewAudioFileTranscoderUsesSeekableInputAndFileOutput(t *testing.T) {
+	ctx := context.Background()
+	inputPath := "/tmp/section/fragment.mp4"
+	outputPath := "/tmp/section/fragment.mp3"
+	command := newAudioFileTranscoder(ctx, inputPath, outputPath, []string{"PATH=/usr/bin"})
+
+	if command.Path != "/usr/bin/ffmpeg" {
+		t.Fatalf("transcoder path = %q, want /usr/bin/ffmpeg", command.Path)
+	}
+	args := strings.Join(command.Args, " ")
+	if !strings.Contains(args, "-i "+inputPath) {
+		t.Fatalf("transcoder args do not use seekable input path: %s", args)
+	}
+	if strings.Contains(args, "pipe:0") || strings.Contains(args, "pipe:1") {
+		t.Fatalf("file-based section transcoder unexpectedly uses pipes: %s", args)
+	}
+	if command.Args[len(command.Args)-1] != outputPath {
+		t.Fatalf("transcoder output = %q, want %q", command.Args[len(command.Args)-1], outputPath)
 	}
 }
