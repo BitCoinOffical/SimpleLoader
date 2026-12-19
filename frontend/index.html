@@ -4,11 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#09090b">
-  <meta name="description" content="SimpleLoader — скачивай видео и аудио по ссылке.">
-  <title>SimpleLoader — скачивай видео и аудио</title>
+
+  <title>Simple Loader — скачать видео по ссылке бесплатно</title>
+
+  <meta name="description" content="Скачивай видео по ссылке быстро и бесплатно с помощью Simple Loader. Простой загрузчик видео без регистрации.">
+
+  <link rel="canonical" href="https://simpleloader.ru/">
   <link rel="icon" type="image/png" href="/logo-mark.png">
-  <link rel="stylesheet" href="/styles.css?v=16">
-  <script src="/app.js?v=16" defer></script>
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Simple Loader">
+  <meta property="og:title" content="Simple Loader — скачать видео по ссылке">
+  <meta property="og:description" content="Скачивай видео по ссылке быстро и бесплатно. Простой загрузчик видео без регистрации.">
+  <meta property="og:url" content="https://simpleloader.ru/">
+
+  <!-- Twitter Cards -->
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Simple Loader — скачать видео по ссылке">
+  <meta name="twitter:description" content="Скачивай видео по ссылке быстро и бесплатно.">
+
+  <!-- Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "Simple Loader",
+    "url": "https://simpleloader.ru/",
+    "inLanguage": "ru"
+  }
+  </script>
+
+  <link rel="stylesheet" href="/styles.css?v=17">
+  <script src="/app.js?v=17" defer></script>
 </head>
 <body>
   <div class="site-shell">
@@ -71,12 +99,12 @@
           <h2 id="platformsTitle">Поддерживаемые платформы</h2>
         </div>
         <div class="platform-grid">
-          <div class="platform-item"><img class="platform-logo" src="/platforms/youtube.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>YouTube</span></div>
-          <div class="platform-item"><img class="platform-logo" src="/platforms/tiktok.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>TikTok</span></div>
-          <div class="platform-item"><img class="platform-logo" src="/platforms/instagram.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Instagram</span></div>
-          <div class="platform-item"><img class="platform-logo" src="/platforms/vk.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>ВКонтакте</span></div>
-          <div class="platform-item"><img class="platform-logo" src="/platforms/pinterest.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Pinterest</span></div>
-          <div class="platform-item"><img class="platform-logo" src="/platforms/twitch.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Twitch</span></div>
+          <a class="platform-item" href="/youtube/" aria-label="Страница загрузки видео: YouTube"><img class="platform-logo" src="/platforms/youtube.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>YouTube</span></a>
+          <a class="platform-item" href="/tiktok/" aria-label="Страница загрузки видео: TikTok"><img class="platform-logo" src="/platforms/tiktok.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>TikTok</span></a>
+          <a class="platform-item" href="/instagram/" aria-label="Страница загрузки видео: Instagram"><img class="platform-logo" src="/platforms/instagram.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Instagram</span></a>
+          <a class="platform-item" href="/vk/" aria-label="Страница загрузки видео: ВКонтакте"><img class="platform-logo" src="/platforms/vk.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>ВКонтакте</span></a>
+          <a class="platform-item" href="/pinterest/" aria-label="Страница загрузки видео: Pinterest"><img class="platform-logo" src="/platforms/pinterest.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Pinterest</span></a>
+          <a class="platform-item" href="/twitch/" aria-label="Страница загрузки видео: Twitch"><img class="platform-logo" src="/platforms/twitch.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Twitch</span></a>
         </div>
       </section>
     </main>
@@ -121,7 +149,7 @@
           <span>Длительность выбранного отрывка</span>
           <strong id="fragmentSelectedDuration">00:01</strong>
         </div>
-        <p class="fragment-range-hint">Можно двигать ползунки или вручную вводить время в формате ММ:СС либо ЧЧ:ММ:СС. Допустимая длительность — от 1 секунды до 30 минут.</p>
+        <p class="fragment-range-hint">Можно двигать ползунки или вручную вводить время в формате ММ:СС либо ЧЧ:ММ:СС. Минимальная длительность — 1 секунда, максимальной нет: можно выбрать хоть всю запись.</p>
       </section>
 
       <footer class="fragment-dialog-actions">
