@@ -35,6 +35,8 @@ var allowedHosts = map[string]struct{}{
 	"vkvideo.ru":        {},
 	"pinterest.com":     {},
 	"www.pinterest.com": {},
+	"pinterest.ru":      {},
+	"www.pinterest.ru":  {},
 	"pin.it":            {},
 }
 
