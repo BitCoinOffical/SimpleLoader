@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BitCoinOffical/SimpleLoader/internal/api/validators"
@@ -97,7 +98,7 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 		}
 		section, validSection := validateSectionPointers(item.Start, item.End)
 		if !validSection {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Проверь время начала и конца одного из фрагментов. Максимальная длина — 30 минут."})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Проверь время начала и конца одного из фрагментов: конец должен быть позже начала минимум на секунду."})
 			return
 		}
 		ext := normalizeVideoExtension(item.Ext)
@@ -144,25 +145,28 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 			break
 		}
 
-		if h.streamer == nil {
-			failures = append(failures, fmt.Sprintf("%s: обработчик скачивания недоступен", name))
-			continue
-		}
 		var written int64
 		var streamErr error
-		if item.Section != nil {
-			if h.sectionStreamer == nil {
-				streamErr = errors.New("section downloader is unavailable")
+		mediaURL, referer, isPinterestMedia, resolveErr := h.resolvePinterestMedia(ctx, item.URL, item.FormatID)
+		if resolveErr != nil {
+			streamErr = resolveErr
+		} else if isPinterestMedia {
+			if item.Section != nil {
+				written, streamErr = h.streamDownloadedSectionWithReferer(ctx, mediaURL, "", item.Audio, item.Section, false, referer, entry)
 			} else {
-				written, streamErr = h.sectionStreamer(ctx, item.URL, item.FormatID, item.Audio, item.Section, false, entry)
+				written, streamErr = h.streamDownloadedMediaWithReferer(ctx, mediaURL, "", item.Audio, referer, entry)
 			}
+		} else if item.Section != nil {
+			written, streamErr = h.batchSection(ctx, item, entry)
+		} else if h.streamer == nil {
+			streamErr = errors.New("media streamer is unavailable")
 		} else {
 			written, streamErr = h.streamer(ctx, item.URL, item.FormatID, item.Audio, entry)
 		}
 		if streamErr != nil {
 			failures = append(failures, fmt.Sprintf("%s: загрузка завершилась с ошибкой; файл может быть неполным", name))
 			if h.logger != nil {
-				h.logger.Warn("Batch media item failed", zap.Int("item", index+1), zap.Int64("bytes_written", written), zap.Bool("request_cancelled", ctx.Err() != nil))
+				h.logger.Warn("Batch media item failed", zap.Int("item", index+1), zap.Int64("bytes_written", written), zap.Bool("request_cancelled", ctx.Err() != nil), zap.Error(streamErr))
 			}
 		}
 	}
@@ -178,6 +182,22 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 			h.logger.Warn("Batch archive did not complete", zap.Bool("archive_close_failed", err != nil), zap.Bool("size_limit_exceeded", batchOutput.exceeded), zap.Int("items", len(items)))
 		}
 	}
+}
+
+// batchSection writes one fragment into an archive entry. Short fragments are
+// assembled in the scratch directory first; long ones, and short ones that
+// turn out to be too large for it, are streamed.
+func (h *VideoHandler) batchSection(ctx context.Context, item normalizedBatchItem, entry io.Writer) (int64, error) {
+	if h.sectionStreamer == nil && h.liveSection == nil {
+		return 0, errors.New("section downloader is unavailable")
+	}
+	if h.sectionStreamer != nil && (h.liveSection == nil || sectionFitsScratch(item.Section, item.Audio)) {
+		written, err := h.sectionStreamer(ctx, item.URL, item.FormatID, item.Audio, item.Section, false, entry)
+		if h.liveSection == nil || written > 0 || !errors.Is(err, errSectionSizeLimit) {
+			return written, err
+		}
+	}
+	return h.liveSection(ctx, item.URL, item.FormatID, item.Audio, item.Section, entry)
 }
 
 func validateSectionPointers(start, end *float64) (*mediaSection, bool) {
@@ -221,15 +241,19 @@ const (
 	maxPreviewScratchBytes = int64(48 << 20)
 )
 
-func newSectionDownloadCommand(proxyURL, formatID string, audioOnly bool, section *mediaSection, preview bool, outputTemplate string) *ytdlp.Command {
-	command := newDownloader(proxyURL).Output(outputTemplate)
+func newSectionDownloadCommand(proxyURL, formatID string, audioOnly bool, section *mediaSection, preview bool, outputTemplate, referer string) *ytdlp.Command {
+	command := newDownloader(proxyURL).Output(outputTemplate).ConcurrentFragments(sectionConcurrentFragments)
+	if referer != "" {
+		command.Referer(referer)
+	}
 	if audioOnly {
-		command.Format("bestaudio")
+		if referer != "" {
+			command.Format("best")
+		} else {
+			command.Format(audioFormatSelector)
+		}
 	} else if formatID != "" {
-		// Prefer the exact selected format when it already contains audio.
-		// High-resolution YouTube formats are often video-only, so fall back
-		// to muxing the selected video format with the best available audio.
-		command.Format(formatID + "[acodec!=none]/" + formatID + "+bestaudio")
+		command.Format(videoFormatSelector(formatID))
 	}
 	if section != nil {
 		command.DownloadSections(sectionArgument(section)).MatchFilters(fmt.Sprintf("is_live!=true&duration>=%.3f", section.End))
@@ -240,32 +264,161 @@ func newSectionDownloadCommand(proxyURL, formatID string, audioOnly bool, sectio
 	return command
 }
 
+// sectionStreamAudioSelector picks an audio source that yt-dlp's FFmpeg can
+// write to a pipe. For a fragment sent to stdout yt-dlp chooses the container
+// from the source: HLS and MP4 become MPEG-TS, WebM stays WebM - all of them
+// work without seeking. A plain M4A file would be written as MP4, which needs
+// a seekable output, so M4A is only the last resort.
+const sectionStreamAudioSelector = "bestaudio[ext=webm]/bestaudio[protocol^=m3u8]/bestaudio[ext=mp4]/" +
+	"best[protocol^=m3u8]/best[ext=mp4]/best[ext=webm]/bestaudio/best"
+
+// newSectionStreamCommand downloads a fragment to stdout. Nothing is written
+// to the scratch directory, so the fragment length is not limited by it.
+func newSectionStreamCommand(proxyURL, formatID string, audioOnly bool, section *mediaSection) *ytdlp.Command {
+	command := newDownloader(proxyURL).Output("-").ConcurrentFragments(streamConcurrentFragments)
+	if audioOnly {
+		command.Format(sectionStreamAudioSelector)
+	} else if formatID != "" {
+		command.Format(videoFormatSelector(formatID))
+	}
+	command.DownloadSections(sectionArgument(section)).MatchFilters(fmt.Sprintf("is_live!=true&duration>=%.3f", section.End))
+	return command
+}
+
+// sectionFFmpegArguments are passed to the FFmpeg that yt-dlp starts for a
+// fragment download.
+//
+//   - yt-dlp runs with --quiet and hands "-loglevel quiet" to FFmpeg, so a
+//     failure used to surface only as "ffmpeg exited with code 1". The later
+//     "-loglevel warning" wins and makes the actual reason reach the log.
+//   - Without an I/O timeout FFmpeg waits on a stalled CDN connection until
+//     the proxy idle timeout (two minutes) ends the tunnel.
+var sectionFFmpegArguments = []string{
+	"--downloader-args", "ffmpeg_i:-rw_timeout 20000000",
+	"--downloader-args", "ffmpeg:-loglevel warning",
+}
+
+// withSectionFFmpegArguments inserts the arguments right after the program
+// name, in front of the options and the "--" terminator built by go-ytdlp.
+func withSectionFFmpegArguments(command *exec.Cmd) *exec.Cmd {
+	if command == nil || len(command.Args) == 0 {
+		return command
+	}
+	arguments := make([]string, 0, len(command.Args)+len(sectionFFmpegArguments))
+	arguments = append(arguments, command.Args[0])
+	arguments = append(arguments, sectionFFmpegArguments...)
+	arguments = append(arguments, command.Args[1:]...)
+	command.Args = arguments
+	return command
+}
+
+// newFragmentRemuxer repackages the fragment that yt-dlp streams (MPEG-TS,
+// WebM or Matroska, depending on the source) into fragmented MP4 without
+// re-encoding. Fragmented MP4 can be written to a pipe and is played by
+// browsers and regular players, unlike MPEG-TS in a file named .mp4.
+func newFragmentRemuxer(ctx context.Context, input io.Reader, environment []string) *exec.Cmd {
+	command := exec.CommandContext(ctx,
+		"/usr/bin/ffmpeg",
+		"-hide_banner",
+		"-loglevel", "error",
+		"-nostdin",
+		"-i", "pipe:0",
+		"-map", "0:v:0?",
+		"-map", "0:a:0?",
+		"-codec", "copy",
+		"-strict", "experimental",
+		"-avoid_negative_ts", "make_zero",
+		"-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+		"-f", "mp4",
+		"pipe:1",
+	)
+	command.Stdin = input
+	command.Env = append([]string(nil), environment...)
+	return command
+}
+
+// streamSectionLive sends a fragment of any length straight to the client:
+// yt-dlp (FFmpeg section download) -> FFmpeg (MP3 or MP4 repackaging) ->
+// response. Memory use does not depend on the fragment length.
+func (h *VideoHandler) streamSectionLive(ctx context.Context, videoURL, formatID string, audioOnly bool, section *mediaSection, destination io.Writer) (int64, error) {
+	if section == nil {
+		return 0, errors.New("section is required")
+	}
+	stage := newFragmentRemuxer
+	stageName := "MP4 repackaging"
+	if audioOnly {
+		stage = newAudioTranscoder
+		stageName = "MP3 transcoder"
+	}
+	raw := withSectionFFmpegArguments(newSectionStreamCommand(h.proxyURL, formatID, audioOnly, section).BuildCommand(ctx, videoURL))
+	return runStreamPipeline(ctx, raw, stage, stageName, destination)
+}
+
 func (h *VideoHandler) streamDownloadedMedia(ctx context.Context, videoURL, formatID string, audioOnly bool, destination io.Writer) (int64, error) {
-	command := newDownloadCommand(h.proxyURL, formatID, audioOnly)
-	raw := command.BuildCommand(ctx, videoURL)
+	return h.streamDownloadedMediaWithReferer(ctx, videoURL, formatID, audioOnly, "", destination)
+}
+
+func (h *VideoHandler) streamDownloadedMediaWithReferer(ctx context.Context, videoURL, formatID string, audioOnly bool, referer string, destination io.Writer) (int64, error) {
+	var command *ytdlp.Command
+	if referer != "" {
+		// Pinterest media URLs are direct MP4/HLS resources. They may contain
+		// both audio and video, so select the combined source and transcode to
+		// MP3 below when audioOnly is requested.
+		command = newDownloader(h.proxyURL).Output("-").ConcurrentFragments(streamConcurrentFragments).Referer(referer).Format("best")
+	} else {
+		command = newDownloadCommand(h.proxyURL, formatID, audioOnly)
+	}
+	var stage streamStage
+	if audioOnly {
+		stage = newAudioTranscoder
+	}
+	return runStreamPipeline(ctx, command.BuildCommand(ctx, videoURL), stage, "MP3 transcoder", destination)
+}
+
+// streamStage builds an optional FFmpeg process that reads the downloader
+// output on stdin and writes the result to stdout.
+type streamStage func(ctx context.Context, input io.Reader, environment []string) *exec.Cmd
+
+// runStreamPipeline relays downloader stdout, optionally through one FFmpeg
+// stage, to the destination.
+func runStreamPipeline(ctx context.Context, raw *exec.Cmd, stage streamStage, stageName string, destination io.Writer) (int64, error) {
+	// When yt-dlp writes to stdout it still keeps the fragment that is being
+	// downloaded (HLS/DASH: Twitch, VK, Instagram, part of YouTube) in a
+	// temporary file next to the output, i.e. in the working directory. The
+	// container root filesystem is read-only, so the process gets its own
+	// directory on the RAM-backed /tmp and that directory is removed as soon
+	// as the stream ends. Nothing is stored after the response.
+	scratchDir, err := os.MkdirTemp(streamScratchRoot, "simpleloader-stream-")
+	if err != nil {
+		return 0, fmt.Errorf("create stream scratch directory: %w", err)
+	}
+	defer os.RemoveAll(scratchDir)
+
+	raw.Dir = scratchDir
 	prepareDownloaderProcess(raw)
 	downloadOutput, err := raw.StdoutPipe()
 	if err != nil {
 		return 0, fmt.Errorf("create downloader output pipe: %w", err)
 	}
 
-	downloaderStderr := &cappedBuffer{limit: maxStderrBytes}
+	downloaderStderr := &tailBuffer{limit: maxStderrBytes}
 	raw.Stderr = downloaderStderr
 
 	var transcoder *exec.Cmd
-	var transcoderStderr *cappedBuffer
+	var transcoderStderr *tailBuffer
 	var stream io.Reader = downloadOutput
-	if audioOnly {
-		command := newAudioTranscoder(ctx, downloadOutput, raw.Env)
+	if stage != nil {
+		command := stage(ctx, downloadOutput, raw.Env)
+		command.Dir = scratchDir
 		prepareDownloaderProcess(command)
-		audioOutput, pipeErr := command.StdoutPipe()
+		stageOutput, pipeErr := command.StdoutPipe()
 		if pipeErr != nil {
-			return 0, fmt.Errorf("create audio output pipe: %w", pipeErr)
+			return 0, fmt.Errorf("create %s output pipe: %w", stageName, pipeErr)
 		}
-		transcoderStderr = &cappedBuffer{limit: maxStderrBytes}
+		transcoderStderr = &tailBuffer{limit: maxStderrBytes}
 		command.Stderr = transcoderStderr
 		transcoder = command
-		stream = audioOutput
+		stream = stageOutput
 	}
 
 	if err := raw.Start(); err != nil {
@@ -275,7 +428,7 @@ func (h *VideoHandler) streamDownloadedMedia(ctx context.Context, videoURL, form
 		if err := transcoder.Start(); err != nil {
 			killDownloaderProcess(raw)
 			_ = raw.Wait()
-			return 0, fmt.Errorf("start MP3 transcoder: %w", err)
+			return 0, fmt.Errorf("start %s: %w", stageName, err)
 		}
 	}
 
@@ -290,7 +443,7 @@ func (h *VideoHandler) streamDownloadedMedia(ctx context.Context, videoURL, form
 	}()
 
 	limitedWriter := &maxBytesWriter{writer: destination, limit: maxDownloadBytes}
-	written, copyErr := io.Copy(limitedWriter, stream)
+	written, copyErr := copyMediaStream(limitedWriter, stream)
 	if copyErr != nil || limitedWriter.exceeded || ctx.Err() != nil {
 		killDownloaderProcess(raw)
 		killDownloaderProcess(transcoder)
@@ -303,27 +456,66 @@ func (h *VideoHandler) streamDownloadedMedia(ctx context.Context, videoURL, form
 	waitErr := raw.Wait()
 	close(processFinished)
 
-	if copyErr != nil {
-		return written, fmt.Errorf("copy media stream: %w", copyErr)
+	// The detail is attached to every failure, including cancellations: when
+	// the downloader had already failed before the client gave up, the real
+	// reason must not be hidden behind "context canceled".
+	detail := processFailureDetail("yt-dlp", waitErr, downloaderStderr)
+	if transcoder != nil {
+		detail += processFailureDetail("ffmpeg", transcodeErr, transcoderStderr)
 	}
+
 	if limitedWriter.exceeded {
 		return written, errors.New("download size limit exceeded")
 	}
 	if ctx.Err() != nil {
-		return written, ctx.Err()
+		return written, fmt.Errorf("%w%s", ctx.Err(), detail)
+	}
+	if copyErr != nil {
+		return written, fmt.Errorf("copy media stream to client: %w%s", copyErr, detail)
+	}
+	// The downloader is checked first: when it fails, the FFmpeg stage fails
+	// too, but only as a consequence of the cut-off input.
+	if waitErr != nil {
+		return written, fmt.Errorf("downloader failed%s", detail)
 	}
 	if transcodeErr != nil {
-		return written, fmt.Errorf("MP3 transcoder failed (stderr bytes: %d): %w", transcoderStderr.Len(), transcodeErr)
-	}
-	if waitErr != nil {
-		return written, fmt.Errorf("downloader failed (stderr bytes: %d): %w", downloaderStderr.Len(), waitErr)
+		return written, fmt.Errorf("%s failed%s", stageName, detail)
 	}
 	return written, nil
 }
 
+// streamScratchRoot is the RAM-backed scratch mount of the API container.
+var streamScratchRoot = "/tmp"
+
+const mediaCopyBufferSize = 256 << 10
+
+var mediaCopyBuffers = sync.Pool{New: func() any {
+	buffer := make([]byte, mediaCopyBufferSize)
+	return &buffer
+}}
+
+// copyMediaStream relays a process pipe to the client with a pooled 256 KiB
+// buffer. Memory use per download is constant regardless of the file size.
+func copyMediaStream(destination io.Writer, source io.Reader) (int64, error) {
+	holder := mediaCopyBuffers.Get().(*[]byte)
+	defer mediaCopyBuffers.Put(holder)
+	// Hide ReaderFrom/WriterTo so the pooled buffer is always used.
+	return io.CopyBuffer(struct{ io.Writer }{destination}, struct{ io.Reader }{source}, *holder)
+}
+
 func (h *VideoHandler) streamDownloadedSection(ctx context.Context, videoURL, formatID string, audioOnly bool, section *mediaSection, preview bool, destination io.Writer) (int64, error) {
+	return h.streamDownloadedSectionWithReferer(ctx, videoURL, formatID, audioOnly, section, preview, "", destination)
+}
+
+func (h *VideoHandler) streamDownloadedSectionWithReferer(ctx context.Context, videoURL, formatID string, audioOnly bool, section *mediaSection, preview bool, referer string, destination io.Writer) (int64, error) {
 	if section == nil {
-		return h.streamDownloadedMedia(ctx, videoURL, formatID, audioOnly, destination)
+		return h.streamDownloadedMediaWithReferer(ctx, videoURL, formatID, audioOnly, referer, destination)
+	}
+	// Pinterest extraction produces a direct pinimg CDN URL rather than a
+	// yt-dlp video page. Use FFmpeg directly for these section requests so we
+	// do not depend on yt-dlp discovering duration metadata from a bare URL.
+	if referer != "" {
+		return h.streamPinterestSectionWithFFmpeg(ctx, videoURL, section, audioOnly, preview, referer, destination)
 	}
 
 	select {
@@ -340,10 +532,11 @@ func (h *VideoHandler) streamDownloadedSection(ctx context.Context, videoURL, fo
 	defer os.RemoveAll(tmpDir)
 
 	outputTemplate := filepath.Join(tmpDir, "fragment.%(ext)s")
-	command := newSectionDownloadCommand(h.proxyURL, formatID, audioOnly, section, preview, outputTemplate)
-	raw := command.BuildCommand(ctx, videoURL)
+	command := newSectionDownloadCommand(h.proxyURL, formatID, audioOnly, section, preview, outputTemplate, referer)
+	raw := withSectionFFmpegArguments(command.BuildCommand(ctx, videoURL))
+	raw.Dir = tmpDir
 	prepareDownloaderProcess(raw)
-	stderr := &cappedBuffer{limit: maxStderrBytes}
+	stderr := &tailBuffer{limit: maxStderrBytes}
 	raw.Stderr = stderr
 	if err := raw.Start(); err != nil {
 		return 0, fmt.Errorf("start section downloader: %w", err)
@@ -360,7 +553,7 @@ func (h *VideoHandler) streamDownloadedSection(ctx context.Context, videoURL, fo
 		if errors.Is(waitErr, errSectionSizeLimit) {
 			return 0, waitErr
 		}
-		return 0, fmt.Errorf("section downloader failed (stderr bytes: %d): %w", stderr.Len(), waitErr)
+		return 0, fmt.Errorf("section downloader failed: %w%s", waitErr, processFailureDetail("yt-dlp", nil, stderr))
 	}
 
 	outputPath, outputSize, err := findSingleSectionOutput(tmpDir)
@@ -372,7 +565,7 @@ func (h *VideoHandler) streamDownloadedSection(ctx context.Context, videoURL, fo
 	}
 
 	if audioOnly {
-		return transcodeSectionFile(ctx, outputPath, raw.Env, outputLimit, destination)
+		return transcodeSectionFile(ctx, outputPath, raw.Env, outputLimit, section.End-section.Start, destination)
 	}
 
 	file, err := os.Open(outputPath)
@@ -390,6 +583,124 @@ func (h *VideoHandler) streamDownloadedSection(ctx context.Context, videoURL, fo
 	written, copyErr := io.Copy(writer, file)
 	if copyErr != nil {
 		return written, fmt.Errorf("stream processed section: %w", copyErr)
+	}
+	if writer.exceeded {
+		return written, errSectionSizeLimit
+	}
+	return written, nil
+}
+
+const pinterestFFmpegUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+
+func newPinterestFragmentCommand(ctx context.Context, proxyURL, mediaURL, referer string, section *mediaSection, audioOnly bool, outputPath string) *exec.Cmd {
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+		"-protocol_whitelist", "http,https,tcp,tls,crypto,data,subfile",
+		"-http_proxy", proxyURL,
+		"-user_agent", pinterestFFmpegUserAgent,
+		"-referer", referer,
+		"-ss", fmt.Sprintf("%.3f", section.Start),
+		"-i", mediaURL,
+		"-t", fmt.Sprintf("%.3f", section.End-section.Start),
+	}
+	if audioOnly {
+		args = append(args,
+			"-map", "0:a:0", "-vn",
+			"-codec:a", "libmp3lame", "-q:a", "2",
+			"-f", "mp3", outputPath,
+		)
+	} else {
+		args = append(args,
+			"-map", "0:v:0", "-map", "0:a:0?",
+			"-codec", "copy", "-movflags", "+faststart", "-f", "mp4", outputPath,
+		)
+	}
+	command := exec.CommandContext(ctx, "/usr/bin/ffmpeg", args...)
+	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/app", "TMPDIR=/tmp"}
+	return command
+}
+
+func (h *VideoHandler) streamPinterestSectionWithFFmpeg(ctx context.Context, mediaURL string, section *mediaSection, audioOnly, preview bool, referer string, destination io.Writer) (int64, error) {
+	if !validPinterestMediaURL(mediaURL) {
+		return 0, errors.New("Pinterest section source is not an approved CDN URL")
+	}
+	if !isPinterestURL(referer) {
+		return 0, errors.New("Pinterest section referer is not an approved Pinterest URL")
+	}
+
+	select {
+	case sectionProcessingSlots <- struct{}{}:
+		defer func() { <-sectionProcessingSlots }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "simpleloader-pin-fragment-")
+	if err != nil {
+		return 0, fmt.Errorf("create Pinterest fragment directory: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	outputName := "fragment.mp4"
+	if audioOnly {
+		outputName = "fragment.mp3"
+	}
+	outputPath := filepath.Join(tmpDir, outputName)
+	command := newPinterestFragmentCommand(ctx, h.proxyURL, mediaURL, referer, section, audioOnly, outputPath)
+	prepareDownloaderProcess(command)
+	stderr := &cappedBuffer{limit: maxStderrBytes}
+	command.Stderr = stderr
+	if err := command.Start(); err != nil {
+		return 0, fmt.Errorf("start Pinterest FFmpeg section processor: %w", err)
+	}
+
+	scratchLimit := maxSectionScratchBytes
+	outputLimit := maxSectionOutputBytes
+	if preview {
+		scratchLimit = maxPreviewScratchBytes
+		outputLimit = maxPreviewBytes
+	}
+	waitErr := waitForProcessWithDirectoryLimit(ctx, command, tmpDir, scratchLimit)
+	if waitErr != nil {
+		if errors.Is(waitErr, errSectionSizeLimit) {
+			return 0, waitErr
+		}
+		diagnostic := sanitizeProcessDiagnostic(stderr.String(), 2048)
+		if diagnostic != "" {
+			return 0, fmt.Errorf("Pinterest FFmpeg section processing failed: %w: %s", waitErr, diagnostic)
+		}
+		return 0, fmt.Errorf("Pinterest FFmpeg section processing failed: %w (no FFmpeg diagnostic output)", waitErr)
+	}
+
+	info, err := os.Stat(outputPath)
+	if err != nil {
+		return 0, fmt.Errorf("Pinterest FFmpeg produced no fragment: %w", err)
+	}
+	outputSize := info.Size()
+	if !info.Mode().IsRegular() || outputSize <= 0 || outputSize > outputLimit {
+		return 0, errSectionSizeLimit
+	}
+	file, err := os.Open(outputPath)
+	if err != nil {
+		return 0, fmt.Errorf("open Pinterest fragment: %w", err)
+	}
+	defer file.Close()
+
+	if headerWriter, ok := destination.(interface{ Header() http.Header }); ok {
+		headers := headerWriter.Header()
+		headers.Set("Content-Length", strconv.FormatInt(outputSize, 10))
+		if audioOnly {
+			headers.Set("Content-Type", "audio/mpeg")
+			headers.Set("Content-Disposition", `attachment; filename="simpleloader-fragment.mp3"`)
+		} else {
+			headers.Set("Content-Type", "video/mp4")
+			headers.Set("Content-Disposition", `attachment; filename="simpleloader-fragment.mp4"`)
+		}
+	}
+	writer := &maxBytesWriter{writer: destination, limit: outputLimit}
+	written, copyErr := io.Copy(writer, file)
+	if copyErr != nil {
+		return written, fmt.Errorf("stream Pinterest fragment: %w", copyErr)
 	}
 	if writer.exceeded {
 		return written, errSectionSizeLimit
@@ -486,51 +797,130 @@ func findSingleSectionOutput(directory string) (string, int64, error) {
 	return outputPath, outputSize, nil
 }
 
-func transcodeSectionFile(ctx context.Context, inputPath string, environment []string, outputLimit int64, destination io.Writer) (int64, error) {
-	input, err := os.Open(inputPath)
-	if err != nil {
-		return 0, fmt.Errorf("open audio section: %w", err)
-	}
-	defer input.Close()
-
-	transcoder := newAudioTranscoder(ctx, input, environment)
+func transcodeSectionFile(ctx context.Context, inputPath string, environment []string, outputLimit int64, expectedDuration float64, destination io.Writer) (int64, error) {
+	// The intermediate MP4 is a regular, seekable file. Pass its path to
+	// FFmpeg rather than wrapping it in pipe:0: MP4 demuxing may need seeking
+	// to read metadata stored near the end of the file.
+	//
+	// Also create the complete MP3 in the same bounded tmpfs directory before
+	// committing an HTTP response. Streaming FFmpeg stdout directly to the
+	// client can commit HTTP 200 after only an MP3 header/frame, even if the
+	// transcoder subsequently fails.
+	tmpDir := filepath.Dir(inputPath)
+	outputPath := filepath.Join(tmpDir, "transcoded-audio.mp3")
+	transcoder := newAudioFileTranscoder(ctx, inputPath, outputPath, environment)
 	prepareDownloaderProcess(transcoder)
-	stdout, err := transcoder.StdoutPipe()
-	if err != nil {
-		return 0, fmt.Errorf("create MP3 output pipe: %w", err)
-	}
 	stderr := &cappedBuffer{limit: maxStderrBytes}
 	transcoder.Stderr = stderr
 	if err := transcoder.Start(); err != nil {
 		return 0, fmt.Errorf("start MP3 transcoder: %w", err)
 	}
 
-	processFinished := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			killDownloaderProcess(transcoder)
-		case <-processFinished:
+	if err := waitForProcessWithDirectoryLimit(ctx, transcoder, tmpDir, maxSectionScratchBytes); err != nil {
+		if errors.Is(err, errSectionSizeLimit) {
+			return 0, err
 		}
-	}()
-	writer := &maxBytesWriter{writer: destination, limit: outputLimit}
-	written, copyErr := io.Copy(writer, stdout)
-	if copyErr != nil || writer.exceeded || ctx.Err() != nil {
-		killDownloaderProcess(transcoder)
+		return 0, fmt.Errorf("MP3 transcoder failed%s", processFailureDetail("ffmpeg", err, stderr))
 	}
-	waitErr := transcoder.Wait()
-	close(processFinished)
+
+	info, err := os.Stat(outputPath)
+	if err != nil {
+		return 0, fmt.Errorf("MP3 transcoder produced no output: %w%s", err, processFailureDetail("ffmpeg", nil, stderr))
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > outputLimit {
+		return 0, errSectionSizeLimit
+	}
+	if err := validateMP3Artifact(ctx, outputPath, expectedDuration, environment); err != nil {
+		return 0, fmt.Errorf("MP3 output validation failed: %w", err)
+	}
+
+	file, err := os.Open(outputPath)
+	if err != nil {
+		return 0, fmt.Errorf("open transcoded MP3: %w", err)
+	}
+	defer file.Close()
+
+	if headerWriter, ok := destination.(interface{ Header() http.Header }); ok {
+		headers := headerWriter.Header()
+		headers.Set("Content-Type", "audio/mpeg")
+		headers.Set("Content-Disposition", `attachment; filename="simpleloader-fragment.mp3"`)
+		headers.Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	writer := &maxBytesWriter{writer: destination, limit: outputLimit}
+	written, copyErr := io.Copy(writer, file)
+	if copyErr != nil {
+		return written, fmt.Errorf("stream transcoded MP3: %w", copyErr)
+	}
 	if writer.exceeded {
 		return written, errSectionSizeLimit
 	}
-	if copyErr != nil {
-		return written, fmt.Errorf("copy MP3 section: %w", copyErr)
-	}
-	if ctx.Err() != nil {
-		return written, ctx.Err()
-	}
-	if waitErr != nil {
-		return written, fmt.Errorf("MP3 transcoder failed (stderr bytes: %d): %w", stderr.Len(), waitErr)
-	}
 	return written, nil
+}
+
+func newAudioFileTranscoder(ctx context.Context, inputPath, outputPath string, environment []string) *exec.Cmd {
+	command := exec.CommandContext(ctx,
+		"/usr/bin/ffmpeg",
+		"-hide_banner",
+		"-loglevel", "error",
+		"-nostdin",
+		"-y",
+		"-i", inputPath,
+		"-map", "0:a:0",
+		"-vn",
+		"-codec:a", "libmp3lame",
+		"-q:a", "2",
+		"-f", "mp3",
+		outputPath,
+	)
+	command.Env = append([]string(nil), environment...)
+	return command
+}
+
+type mp3ProbeResult struct {
+	Streams []struct {
+		CodecName string `json:"codec_name"`
+		CodecType string `json:"codec_type"`
+	} `json:"streams"`
+	Format struct {
+		Duration string `json:"duration"`
+	} `json:"format"`
+}
+
+func validateMP3Artifact(ctx context.Context, path string, expectedDuration float64, environment []string) error {
+	probe := exec.CommandContext(ctx,
+		"/usr/bin/ffprobe",
+		"-v", "error",
+		"-select_streams", "a:0",
+		"-show_entries", "stream=codec_name,codec_type:format=duration",
+		"-of", "json",
+		path,
+	)
+	probe.Env = append([]string(nil), environment...)
+	output, err := probe.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("ffprobe failed: %w: %s", err, sanitizeProcessDiagnostic(string(output), 1024))
+	}
+
+	var result mp3ProbeResult
+	if err := json.Unmarshal(output, &result); err != nil {
+		return fmt.Errorf("decode ffprobe output: %w", err)
+	}
+	if len(result.Streams) != 1 || result.Streams[0].CodecType != "audio" || result.Streams[0].CodecName != "mp3" {
+		return errors.New("output does not contain a valid MP3 audio stream")
+	}
+	actualDuration, err := strconv.ParseFloat(result.Format.Duration, 64)
+	if err != nil || actualDuration <= 0 {
+		return errors.New("output has no valid audio duration")
+	}
+	// MP3 encoder delay/padding and section boundaries can shift the reported
+	// duration slightly. Keep the tolerance small for short clips while
+	// allowing up to two seconds for long sections.
+	tolerance := expectedDuration * 0.05
+	if tolerance > 2 {
+		tolerance = 2
+	}
+	if actualDuration+tolerance < expectedDuration {
+		return fmt.Errorf("output duration %.3fs is shorter than requested %.3fs", actualDuration, expectedDuration)
+	}
+	return nil
 }
