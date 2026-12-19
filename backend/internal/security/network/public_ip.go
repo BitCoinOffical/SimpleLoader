@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"time"
@@ -13,7 +14,7 @@ type Resolver interface {
 }
 
 const (
-	lookupTimeout = 3 * time.Second
+	lookupTimeout = 5 * time.Second
 	maxDNSResults = 64
 )
 
@@ -97,10 +98,13 @@ func LookupPublicIPs(ctx context.Context, resolver Resolver, hostname string) ([
 	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 
-	ips, err := resolver.LookupNetIP(lookupCtx, "ip", hostname)
+	// Use IPv4 lookup to avoid a stalled AAAA lookup
+	// blocking an otherwise valid IPv4 destination.
+	ips, err := resolver.LookupNetIP(lookupCtx, "ip4", hostname)
 	if err != nil {
-		return nil, errors.New("DNS lookup failed")
+		return nil, fmt.Errorf("IPv4 DNS lookup failed for %s: %w", hostname, err)
 	}
+
 	if len(ips) == 0 || len(ips) > maxDNSResults {
 		return nil, errors.New("hostname returned an invalid number of IP addresses")
 	}
@@ -108,9 +112,11 @@ func LookupPublicIPs(ctx context.Context, resolver Resolver, hostname string) ([
 	result := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
 		ip = ip.Unmap()
+
 		if !IsPublicIP(ip) {
 			return nil, errors.New("hostname resolves to a non-public IP address")
 		}
+
 		result = append(result, ip)
 	}
 
