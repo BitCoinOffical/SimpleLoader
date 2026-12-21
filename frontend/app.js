@@ -3,21 +3,8 @@
   // The server accepts fragment positions up to 48 hours (the longest Twitch
   // recording); the fragment length itself is not limited.
   const maxFragmentPosition = 48 * 60 * 60;
-  // Up to these lengths the server assembles the fragment first and reports
-  // its size, so the page can show progress and a precise error. Longer
-  // fragments are streamed straight into the browser's download manager and
-  // never held in page memory.
-  const assembledFragmentSeconds = { audio: 60 * 60, video: 10 * 60 };
-  const allowedHosts = new Set([
-    'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
-    'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
-    'twitch.tv', 'www.twitch.tv', 'm.twitch.tv', 'clips.twitch.tv',
-    'instagram.com', 'www.instagram.com', 'instagr.am',
-    'vk.com', 'www.vk.com', 'm.vk.com', 'vkvideo.ru',
-    'pinterest.com', 'www.pinterest.com', 'pin.it'
-  ]);
-
   const form = document.querySelector('#linkForm');
+  const allowedHosts = new Set(form.dataset.sourceHosts.split(' '));
   const rowsContainer = document.querySelector('#linkRows');
   const addLinkButton = document.querySelector('#addLinkButton');
   const pasteButton = document.querySelector('#pasteButton');
@@ -86,6 +73,22 @@
     }
     if (!allowedHosts.has(host)) {
       return { url: '', error: 'Эта платформа пока не поддерживается.' };
+    }
+
+    if (host === 'r2be.ru') {
+      const match = parsed.pathname.match(/^\/([A-Za-z0-9_-]{3,64})\/?$/);
+      if (!match) return { url: '', error: 'Скопируй короткую ссылку на ролик через «Поделиться» на RUTUBE.' };
+      return { url: `https://r2be.ru/${match[1]}`, error: '' };
+    }
+
+    if (host === 'rutube.ru' || host === 'www.rutube.ru' || host === 'm.rutube.ru') {
+      const numeric = parsed.pathname.match(/^\/(video|play)\/embed\/([0-9]{1,20})\/?$/);
+      if (numeric) return { url: `https://rutube.ru/${numeric[1]}/embed/${numeric[2]}`, error: '' };
+      const match = parsed.pathname.match(/^\/(?:video|shorts|(?:play\/)?embed)\/([a-z0-9]{32})\/?$/);
+      if (!match) {
+        return { url: '', error: 'Открой публичное видео или Shorts на RUTUBE и скопируй ссылку через «Поделиться».' };
+      }
+      return { url: `https://rutube.ru/video/${match[1]}/`, error: '' };
     }
 
     parsed.hash = '';
@@ -209,11 +212,17 @@
     downloadButton.disabled = true;
 
     const actions = createElement('div', 'row-actions');
-    actions.append(removeButton, modeSelect, fragmentButton, downloadButton);
+    const downloadWrap = createElement('div', 'download-wrap');
+    row.retryBadge = createElement('span', 'retry-badge');
+    row.retryBadge.setAttribute('aria-hidden', 'true');
+    row.retryBadge.hidden = true;
+    row.retryBadge.innerHTML = '<svg width="23" height="22" viewBox="0 0 24 22"><path d="M10 2Q12 -1 14 2L23 18Q24 21 21 21H3Q0 21 1 18Z" fill="#ff9e32" stroke="#351c08"/><path d="M12 7v6" stroke="#2b1503" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="17" r="1.4" fill="#2b1503"/></svg>';
+    downloadWrap.append(downloadButton, row.retryBadge);
+    actions.append(removeButton, modeSelect, fragmentButton, downloadWrap);
     main.append(number, inputWrap, actions);
 
     const details = createElement('div', 'row-details');
-    const status = createElement('p', 'row-status', 'Добавь ссылку, чтобы получить информацию о видео.');
+    const status = createElement('p', 'row-status', '');
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
 
@@ -239,11 +248,7 @@
     const fragmentNote = createElement('div', 'row-fragment-note');
     fragmentNote.hidden = true;
     const fragmentNoteText = createElement('span', 'row-fragment-note-text');
-    const fragmentClearButton = createElement('button', 'row-fragment-clear-button', 'Убрать фрагмент');
-    fragmentClearButton.type = 'button';
-    fragmentClearButton.title = 'Скачать видео целиком, без обрезки';
-    fragmentNote.append(fragmentNoteText, fragmentClearButton);
-
+    fragmentNote.append(fragmentNoteText);
     details.append(status, info, qualityWrap, fragmentNote);
     root.append(main, details);
 
@@ -257,7 +262,7 @@
     row.fragmentButton = fragmentButton;
     row.fragmentNote = fragmentNote;
     row.fragmentNoteText = fragmentNoteText;
-    row.fragmentClearButton = fragmentClearButton;
+
     row.status = status;
     row.info = info;
     row.thumbnail = thumbnail;
@@ -279,7 +284,7 @@
     input.addEventListener('blur', () => {
       if (row.infoTimer) window.clearTimeout(row.infoTimer);
       row.infoTimer = null;
-      if (input.value.trim()) loadInfo(row);
+      if (input.value.trim() && row.infoStatus === 'idle') loadInfo(row);
     });
 
     input.addEventListener('keydown', (event) => {
@@ -300,7 +305,7 @@
 
     removeButton.addEventListener('click', () => { flashButtonProgress(removeButton); removeRow(row); });
     fragmentButton.addEventListener('click', () => { flashButtonProgress(fragmentButton); openFragmentDialog(row); });
-    fragmentClearButton.addEventListener('click', () => clearFragment(row));
+
     modeSelect.addEventListener('change', () => {
       if (activeFragmentRow === row) fragmentDialog.close();
       row.mode = modeSelect.value;
@@ -330,6 +335,11 @@
       : '';
   }
 
+  const fragmentClearButton = document.querySelector('#fragmentClearButton');
+  fragmentClearButton.addEventListener('click', () => {
+    if (activeFragmentRow) clearFragment(activeFragmentRow);
+  });
+
   function clearFragment(row) {
     if (!row.section) return;
     if (activeFragmentRow === row) fragmentDialog.close();
@@ -347,6 +357,10 @@
 
   function invalidateRowInfo(row) {
     row.requestSerial += 1;
+    row.pendingDownload?.abort();
+    row.pendingDownload = null;
+    row.retryBadge.hidden = true;
+    setButtonProgress(row.downloadButton, false);
     if (row.infoTimer) window.clearTimeout(row.infoTimer);
     row.infoTimer = null;
     if (row.abortController) row.abortController.abort();
@@ -365,13 +379,12 @@
     row.qualityWrap.hidden = true;
     row.qualitySelect.replaceChildren();
     row.status.className = 'row-status';
-    row.status.textContent = row.input.value.trim()
-      ? 'Проверим ссылку после ввода.'
-      : 'Добавь ссылку, чтобы получить информацию о видео.';
+    row.status.textContent = '';
     row.downloadButton.disabled = true;
   }
 
   function removeRow(row) {
+    row.pendingDownload?.abort();
     if (activeFragmentRow === row) fragmentDialog.close();
     if (row.abortController) row.abortController.abort();
     if (row.infoTimer) window.clearTimeout(row.infoTimer);
@@ -402,14 +415,15 @@
 
     const lastRow = rows[rows.length - 1];
     addLinkButton.hidden = rows.length >= maxLinks || !lastRow?.input.value.trim();
-    downloadAllButton.disabled = filledRows.length === 0 || readyRows.length !== filledRows.length;
+    downloadAllButton.disabled = filledRows.length === 0 || readyRows.length !== filledRows.length || filledRows.some(row => row.pendingDownload);
     downloadAllButton.querySelector('span').textContent = readyRows.length > 0
       ? `Скачать всё (${readyRows.length})`
       : 'Скачать всё';
 
     for (const row of rows) {
       const hasValue = Boolean(row.input.value.trim());
-      row.downloadButton.disabled = !hasValue || row.infoStatus === 'loading';
+      row.modeSelect.disabled = row.qualitySelect.disabled = row.fragmentButton.disabled = Boolean(row.pendingDownload);
+      row.downloadButton.disabled = !hasValue || row.infoStatus === 'loading' || Boolean(row.pendingDownload);
       row.fragmentButton.hidden = row.infoStatus !== 'success' || !Number.isFinite(row.infoData?.duration) || row.infoData.duration < 1 || row.infoData.is_live === true;
       row.fragmentButton.textContent = row.section ? 'Изменить фрагмент' : 'Выбрать фрагмент';
       if (row.infoStatus === 'loading') {
@@ -439,6 +453,7 @@
     }
 
     rows.forEach((row) => {
+      row.pendingDownload?.abort();
       if (row.abortController) row.abortController.abort();
       if (row.infoTimer) window.clearTimeout(row.infoTimer);
     });
@@ -512,10 +527,13 @@
     const uniqueFormats = [];
     const seenIDs = new Set();
     const labelCounts = new Map();
+    // RUTUBE lists the same rendition on multiple delivery hosts.
+    const rutube = row.requestedURL?.startsWith('https://rutube.ru/video/') || row.requestedURL?.startsWith('https://r2be.ru/');
     for (const format of candidates) {
       if (seenIDs.has(format.format_id)) continue;
       seenIDs.add(format.format_id);
       const baseLabel = describeFormat(format);
+      if (rutube && labelCounts.has(baseLabel)) continue;
       labelCounts.set(baseLabel, (labelCounts.get(baseLabel) || 0) + 1);
       uniqueFormats.push({ format, baseLabel });
     }
@@ -554,7 +572,7 @@
     if (Number.isFinite(data.fps) && data.fps > 0) details.push(`${Math.round(data.fps)} FPS`);
     if (Number.isFinite(data.file_size) && data.file_size > 0) details.push(formatFileSize(data.file_size));
     const distinctQualityCount = Math.max(0, row.qualitySelect.options.length - 1);
-    if (distinctQualityCount > 0) details.push(`${distinctQualityCount} вариантов качества`);
+    if (distinctQualityCount > 0) details.push(`Варианты качества · ${distinctQualityCount}`);
     row.meta.textContent = details.join(' · ') || 'Информация о качестве недоступна';
     row.fragmentButton.hidden = !Number.isFinite(data.duration) || data.duration < 1 || data.is_live === true;
     renderFragmentNote(row);
@@ -594,9 +612,10 @@
     return Number.isFinite(seconds) ? Math.min(Math.max(seconds, 1), 3600) : 1;
   }
 
-  async function requestInfo(url, signal) {
+  async function requestInfo(url, signal, attempt) {
     const endpoint = new URL('/api/v1/video/info', window.location.origin);
     endpoint.searchParams.set('url', url);
+    endpoint.searchParams.set('try', attempt);
     let response;
     try {
       response = await fetch(endpoint, {
@@ -609,31 +628,32 @@
       });
     } catch (error) {
       if (error.name === 'AbortError') throw error;
-      throw new Error('Не удалось связаться с сервером. Проверь соединение и попробуй ещё раз.');
+      throw temporary('Не удалось связаться с сервером. Проверь соединение и попробуй ещё раз.');
     }
 
     let payload = {};
     try {
       payload = await response.json();
     } catch {
-      throw new Error('Сервер ответил неожиданным образом. Попробуй ещё раз чуть позже.');
+      if (response.status === 429) throw temporary('Сервер занят.', retryDelay(response));
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        throw new Error('Сервер отклонил запрос.');
+      }
+      throw temporary('Не удалось получить ответ от сервера.');
     }
 
     if (!response.ok) {
-      if (response.status === 429) {
-        const wait = retryDelay(response);
-        if (payload.code === 'concurrency_limit') {
-          throw new Error(`Уже выполняются три задачи. Подожди ${wait} сек. или дождись завершения одной из них.`);
-        }
-        throw new Error(`Похоже, запросов слишком много. Подожди ${wait} сек. и попробуй снова.`);
+      if (response.status === 429) throw temporary('Сервер занят. Попробуй позже.', retryDelay(response));
+      if (payload?.code === 'vk_access_denied' && typeof payload.error === 'string') {
+        throw new Error(payload.error);
       }
       if (response.status === 400) {
         throw new Error(typeof payload.error === 'string' ? payload.error : 'Эта ссылка не поддерживается. Проверь адрес.');
       }
-      if ([502, 503, 504].includes(response.status)) {
-        throw new Error('Ой, что-то сломалось. Источник временно не отвечает. Попробуй позже.');
+      if (response.status >= 500 || response.status === 408) {
+        throw temporary('Источник временно недоступен.');
       }
-      throw new Error(typeof payload.error === 'string' ? payload.error : 'Ой, что-то сломалось. Попробуй ещё раз позже.');
+      throw new Error(typeof payload.error === 'string' ? payload.error : 'Не удалось проверить ссылку.');
     }
 
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -672,12 +692,12 @@
     updateInterface();
 
     try {
-      const data = await requestInfo(parsed.url, controller.signal);
+      const data = await withRetries([row], controller.signal, n => requestInfo(parsed.url, controller.signal, n));
       if (serial !== row.requestSerial || normalizeURL(row.input.value).url !== parsed.url) return;
       setRowInfo(row, data);
     } catch (error) {
       if (error.name === 'AbortError' || serial !== row.requestSerial) return;
-      setRowError(row, error instanceof Error ? error.message : 'Ой, что-то сломалось. Попробуй позже.');
+      setRowError(row, error instanceof Error ? error.message : 'Не удалось проверить ссылку.');
     } finally {
       if (serial === row.requestSerial) {
         row.abortController = null;
@@ -687,7 +707,7 @@
     }
   }
 
-  function buildDownloadURL(row, delivery = '') {
+  function buildDownloadURL(row) {
     const parsed = normalizeURL(row.input.value);
     if (!parsed.url) return '';
     const endpoint = new URL('/api/v1/video/download', window.location.origin);
@@ -702,124 +722,149 @@
     if (row.section) {
       endpoint.searchParams.set('start', String(row.section.start));
       endpoint.searchParams.set('end', String(row.section.end));
-      if (delivery) endpoint.searchParams.set('delivery', delivery);
+
     }
     return endpoint.href;
   }
 
-  async function downloadFragment(row, href) {
-    const button = row.downloadButton;
-    button.disabled = true;
-    setButtonProgress(button, true);
-    row.status.className = 'row-status is-loading';
-    row.status.textContent = 'Подготавливаем и передаём выбранный фрагмент…';
+  // The download manager writes directly to disk. A per-click cookie from
+  // the API signals the HTTP headers, never completion on the user's disk.
+  // Each browser attempt has its own receipt. Missing cookies or a response
+  // already in progress are ambiguous, so never start a second file then.
+  const retrySeconds = [2, 5];
+  const maxAttempts = retrySeconds.length + 1;
 
+  function sleep(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(new DOMException('Отменено', 'AbortError'));
+      const stop = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Отменено', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', stop);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', stop, {once:true});
+    });
+  }
+
+  function temporary(message, wait = 0) {
+    return Object.assign(new Error(message), {temporary:true, wait});
+  }
+
+  async function withRetries(targets, signal, request, preview = false) {
+    const message = (attempt, waiting) => {
+      const text = (waiting ? 'Попробуем снова. Попытка ' : 'Повторяем запрос. Попытка ') + (attempt + 1) + '/' + maxAttempts;
+      if (preview) {
+        fragmentPreviewStatus.textContent = text;
+        return;
+      }
+      for (const row of targets) {
+        row.retryBadge.hidden = false;
+        row.retryBadge.title = text;
+        row.status.className = 'row-status is-retrying';
+        row.status.textContent = text;
+      }
+    };
     try {
-      const response = await fetch(href, {
-        method: 'GET',
-        cache: 'no-store',
-        credentials: 'same-origin',
-        redirect: 'error',
-        headers: { Accept: row.mode === 'audio' ? 'audio/mpeg, application/json' : 'application/octet-stream, application/json' }
-      });
-      const responseType = (response.headers.get('Content-Type') || '').split(';', 1)[0].trim().toLowerCase();
-      const unexpectedAudioType = row.mode === 'audio' && responseType !== 'audio/mpeg';
-      if (!response.ok || unexpectedAudioType) {
-        let payload = {};
-        try { payload = await response.clone().json(); } catch { /* response may not contain JSON */ }
-        if (response.status === 413 && payload.code === 'fragment_needs_stream') {
-          // Too large to assemble on the server: hand it to the browser as a stream.
-          streamFragment(row);
-          return;
+      for (let n = 0; ; n++) {
+        signal.throwIfAborted();
+        if (n) message(n, false);
+        try {
+          return await request(n);
+        } catch (error) {
+          if (signal.aborted || !error.temporary) throw error;
+          if (n === retrySeconds.length) throw new Error('Попытка ' + maxAttempts + '/' + maxAttempts + '. ' + error.message);
+          message(n + 1, true);
+          await sleep(1000 * Math.max(retrySeconds[n], error.wait || 0), signal);
         }
-        throw new Error(typeof payload.error === 'string' ? payload.error : `Не удалось скачать фрагмент (HTTP ${response.status}).`);
       }
-
-      const blob = await readResponseBlob(response, button);
-      if (!blob.size) throw new Error('Сервер вернул пустой файл. Попробуй другой отрывок.');
-      const declaredLength = Number(response.headers.get('Content-Length'));
-      if (Number.isFinite(declaredLength) && declaredLength > 0 && blob.size !== declaredLength) {
-        throw new Error('Файл передан не полностью. Повтори загрузку.');
-      }
-
-      const disposition = response.headers.get('Content-Disposition') || '';
-      const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
-      const fallbackName = row.mode === 'audio' ? 'simpleloader-fragment.mp3' : 'simpleloader-fragment.mp4';
-      const filename = (filenameMatch?.[1] || fallbackName).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const objectURL = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectURL;
-      link.download = filename;
-      link.hidden = true;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objectURL), 30_000);
-
-      row.status.className = 'row-status is-success';
-      row.status.textContent = 'Фрагмент передан браузеру. Скачивание можно отслеживать в загрузках браузера.';
-    } catch (error) {
-      row.status.className = 'row-status is-error';
-      row.status.textContent = error instanceof Error ? error.message : 'Не удалось скачать фрагмент.';
     } finally {
-      setButtonProgress(button, false);
-      button.disabled = false;
+      if (!preview && !signal.aborted) targets.forEach(row => row.retryBadge.hidden = true);
     }
   }
 
-  // The download attribute makes the browser treat the click as a download
-  // request instead of a page navigation. A plain navigation is aborted by
-  // the next click (another row, a repeated click) while the server is
-  // still preparing the first byte, which the API sees as a cancelled
-  // request with zero bytes sent.
-  function startBrowserDownload(href) {
-    const link = document.createElement('a');
-    link.href = href;
-    link.download = '';
-    link.hidden = true;
-    link.rel = 'noopener';
-    document.body.append(link);
-    link.click();
-    link.remove();
+  async function browserAttempt(href, attempt, signal, batch, audio) {
+    const endpoint = new URL(href);
+    endpoint.searchParams.set('delivery', 'stream');
+    endpoint.searchParams.set('try', attempt);
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(12)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+    endpoint.searchParams.set('receipt', id);
+    const cookie = 'sl_' + id + '=';
+    const deadline = Date.now() + (batch || audio ? 215000 : 130000);
+    // A download attribute can create a cancelled file even on HTTP 204.
+    // Let Content-Disposition start the native download only on success.
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    frame.title = 'Подготовка файла';
+    frame.src = endpoint.href;
+    document.body.append(frame);
+    let started = false;
+    try {
+      do {
+        await sleep(400, signal);
+        let receipt;
+        try { receipt = document.cookie.split(/; */).find(item => item.startsWith(cookie)); }
+        catch { break; }
+        if (!receipt) continue;
+        const [code, wait] = receipt.slice(cookie.length).split('.').map(Number);
+        document.cookie = cookie + '; Max-Age=0; Path=/; SameSite=Strict';
+        if (code === 200) { started = true; return; }
+        if (code === 403) throw new Error('Источник отказал в доступе. Проверь, открывается ли ролик без входа.');
+        if (code === 422) throw new Error('Источник не вернул звуковую дорожку. Попробуй скачать видео.');
+        if (code === 429) throw temporary('Сервер занят или достигнут лимит запросов.', Math.min(wait || 1, 3600));
+        if (code >= 500 || code === 408) throw temporary('Не удалось начать передачу. Попробуй выбрать другое качество.');
+        throw new Error('Проверь ссылку, выбранное качество и границы фрагмента.');
+      } while (navigator.cookieEnabled && Date.now() < deadline);
+      throw new Error('Нет подтверждения от сервера. Проверь загрузки браузера перед повторной попыткой.');
+    } finally {
+      // Headers can arrive before Chromium hands the stream to the download manager.
+      if (started) setTimeout(() => frame.remove(), 15000);
+      else frame.remove();
+    }
   }
 
-  function fragmentIsAssembled(row) {
-    if (!row.section) return false;
-    const limit = row.mode === 'audio' ? assembledFragmentSeconds.audio : assembledFragmentSeconds.video;
-    return row.section.end - row.section.start <= limit;
-  }
-
-  function streamFragment(row) {
-    const href = buildDownloadURL(row, 'stream');
-    if (!href) return;
-    startBrowserDownload(href);
-    flashButtonProgress(row.downloadButton, 1500);
-    row.status.className = 'row-status is-success';
-    row.status.textContent = 'Фрагмент большой, поэтому передаётся потоком. Ход скачивания — в загрузках браузера; размер заранее неизвестен.';
+  async function startBrowserDownload(href, targets, batch = false) {
+    if (targets.some(row => row.pendingDownload)) return;
+    const controller = new AbortController();
+    const label = batch ? 'архив' : targets[0].section ? 'фрагмент' : targets[0].mode === 'audio' ? 'MP3' : 'видео';
+    for (const row of targets) {
+      row.pendingDownload = controller;
+      setButtonProgress(row.downloadButton, true);
+      row.status.className = 'row-status is-loading';
+      row.status.textContent = 'Готовим ' + label + '… Ждём начала передачи.';
+    }
+    if (batch) setButtonProgress(downloadAllButton, true);
+    updateInterface();
+    let ok = false;
+    let message;
+    try {
+      await withRetries(targets, controller.signal, n => browserAttempt(href, n, controller.signal, batch, targets[0].mode === 'audio'));
+      ok = true;
+      message = 'Сервер начал передавать ' + label + '. Проверь ход скачивания в загрузках браузера.';
+    } catch (error) {
+      message = controller.signal.aborted ? 'Повторные попытки отменены.' : error.message;
+    } finally {
+      for (const row of targets) {
+        if (row.pendingDownload !== controller) continue;
+        row.pendingDownload = null;
+        row.retryBadge.hidden = true;
+        setButtonProgress(row.downloadButton, false);
+        row.status.className = 'row-status ' + (ok ? 'is-success' : 'is-error');
+        row.status.textContent = message;
+      }
+      if (batch) setButtonProgress(downloadAllButton, false);
+      updateInterface();
+    }
   }
 
   function triggerDownload(row) {
-    if (!row || row.infoStatus !== 'success') return false;
+    if (!row || row.infoStatus !== 'success') return;
     const href = buildDownloadURL(row);
-    if (!href) {
-      setFormMessage('Проверь ссылку перед скачиванием.');
-      return false;
-    }
-
-    if (row.section) {
-      if (fragmentIsAssembled(row)) void downloadFragment(row, href);
-      else streamFragment(row);
-      return true;
-    }
-
-    startBrowserDownload(href);
-    flashButtonProgress(row.downloadButton, 1500);
-
-    row.status.className = 'row-status is-success';
-    row.status.textContent = row.mode === 'audio'
-      ? 'Запрос на скачивание MP3 передан браузеру. Дальнейший ход — в загрузках браузера.'
-      : 'Запрос на скачивание видео передан браузеру. Дальнейший ход — в загрузках браузера.';
-    return true;
+    if (!href) return setFormMessage('Проверь ссылку перед скачиванием.');
+    startBrowserDownload(href, [row]);
   }
 
   function encodeBase64URL(value) {
@@ -863,18 +908,8 @@
       return;
     }
 
-    setButtonProgress(downloadAllButton, true);
-    startBrowserDownload(buildBatchDownloadURL(filledRows));
-    window.setTimeout(() => setButtonProgress(downloadAllButton, false), 1500);
-
-    filledRows.forEach((row) => {
-      row.status.className = 'row-status is-success';
-      flashButtonProgress(row.downloadButton, 1500);
-      row.status.textContent = row.mode === 'audio'
-        ? 'Запрос MP3 передан браузеру. Дальнейший ход — в загрузках браузера.'
-        : 'Запрос видео передан браузеру. Дальнейший ход — в загрузках браузера.';
-    });
-    setFormMessage(`Формируем один ZIP-архив с ${filledRows.length} файлами. Загрузка начнётся автоматически.`, 'success');
+    setFormMessage('');
+    startBrowserDownload(buildBatchDownloadURL(filledRows), filledRows, true);
   }
 
   function formatTime(seconds) {
@@ -985,6 +1020,7 @@
     fragmentEndSlider.min = '1';
     fragmentEndSlider.max = String(maximum);
     const saved = row.section;
+    fragmentClearButton.disabled = !saved;
     const start = Math.min(saved?.start ?? 0, maximum - 1);
     const end = Math.max(start + 1, Math.min(saved?.end ?? Math.min(maximum, 60), maximum));
     fragmentStartSlider.value = String(Math.floor(start));
@@ -1025,26 +1061,23 @@
     fragmentPreviewStatus.textContent = 'Подготавливаем короткий предпросмотр…';
 
     try {
-      const response = await fetch(endpoint, {
-        method: 'GET',
-        headers: { Accept: row.mode === 'audio' ? 'audio/mpeg' : 'video/mp4, application/json' },
-        cache: 'no-store',
-        credentials: 'same-origin',
-        redirect: 'error',
-        signal: controller.signal
-      });
-      if (!response.ok) {
-        let payload = {};
-        try { payload = await response.json(); } catch { /* ignore invalid error payload */ }
-        if (response.status === 429) {
-          const wait = retryDelay(response);
-          throw new Error(payload.code === 'concurrency_limit'
-            ? `Уже выполняются три задачи. Подожди ${wait} сек.`
-            : `Слишком много запросов. Подожди ${wait} сек.`);
+      const blob = await withRetries([row], controller.signal, async n => {
+        endpoint.searchParams.set('try', n);
+        try {
+          const response = await fetch(endpoint, {
+            method: 'GET', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+            signal: controller.signal
+          });
+          if (response.ok) return await readResponseBlob(response, fragmentPreviewButton);
+          const payload = await response.json().catch(() => ({}));
+          const msg = payload.error || 'Предпросмотр недоступен.';
+          if (response.status === 408 || response.status === 429 || response.status >= 500) throw temporary(msg, retryDelay(response));
+          throw new Error(msg);
+        } catch (error) {
+          if (error instanceof TypeError) throw temporary('Потеряно соединение с сервером.');
+          throw error;
         }
-        throw new Error(typeof payload.error === 'string' ? payload.error : 'Ой, предпросмотр не получился. Попробуй ещё раз.');
-      }
-      const blob = await readResponseBlob(response, fragmentPreviewButton);
+      }, true);
       if (!blob.size || blob.size > 24 * 1024 * 1024) {
         throw new Error('Предпросмотр получился слишком большим или пустым. Попробуй другой фрагмент.');
       }
@@ -1065,7 +1098,7 @@
       if (error.name !== 'AbortError') {
         fragmentPreviewStatus.textContent = error instanceof Error
           ? error.message
-          : 'Ой, что-то сломалось. Не удалось подготовить предпросмотр.';
+          : 'Не удалось подготовить предпросмотр.';
       }
     } finally {
       if (previewAbortController === controller) previewAbortController = null;
@@ -1110,7 +1143,7 @@
     flashButtonProgress(addLinkButton);
     const row = appendRow();
     row?.input.focus();
-    setFormMessage('Добавь ссылку в новую строку.');
+    setFormMessage('');
   });
 
   pasteButton.addEventListener('click', async () => {
@@ -1139,6 +1172,7 @@
   clearButton.addEventListener('click', () => {
     flashButtonProgress(clearButton);
     rows.forEach((row) => {
+      row.pendingDownload?.abort();
       row.abortController?.abort();
       if (row.infoTimer) window.clearTimeout(row.infoTimer);
     });
