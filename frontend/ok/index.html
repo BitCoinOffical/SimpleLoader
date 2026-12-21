@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09090b">
+
+  <title>Скачать видео с Одноклассников — Simple Loader</title>
+  <meta name="description" content="Вставь ссылку на открытый ролик с ОК. Сохрани видео, аудио или фрагмент прямо в браузере.">
+  <link rel="canonical" href="https://simpleloader.ru/ok/">
+  <link rel="icon" type="image/png" href="/logo-mark.png">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:title" content="Скачать видео с Одноклассников">
+  <meta property="og:description" content="Вставь ссылку на открытый ролик с ОК. Сохрани видео, аудио или фрагмент прямо в браузере.">
+  <meta property="og:url" content="https://simpleloader.ru/ok/">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://simpleloader.ru/ok/", "inLanguage": "ru", "name": "Скачать видео с Одноклассников", "description": "Вставь ссылку на открытый ролик с ОК. Сохрани видео, аудио или фрагмент прямо в браузере."}</script>
+  <link rel="stylesheet" href="/styles.css?v=23">
+  <script src="/app.js?v=23" defer></script>
+  <script src="/guide.js?v=23" defer></script>
+</head>
+<body>
+  <div class="site-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="SimpleLoader — главная">
+        <img class="brand-mark" src="/logo-mark.png" alt="" width="42" height="46">
+        <span class="brand-name"><span>simple</span><span>loader</span></span>
+      </a>
+      <nav class="doc-links" aria-label="Документы">
+        <a href="/agreement/" aria-label="Пользовательское соглашение">Соглашение</a>
+        <a href="/privacy/" aria-label="Политика конфиденциальности"><span class="long-label">Политика конфиденциальности</span><span class="short-label">Политика</span></a>
+      </nav>
+      <button id="helpButton" class="help-button" title="Как скачать видео" aria-label="Открыть обучение с Симой" aria-haspopup="dialog" type="button">?</button>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="page-title">
+        <div class="hero-copy">
+          <h1 id="page-title"><span class="hero-title-line hero-title-line-top">Скачать видео</span><span class="hero-title-line hero-title-line-bottom">с Одноклассников</span></h1>
+          <p class="platform-description">Вставь ссылку на открытый ролик с ОК. Сохрани видео, аудио или фрагмент прямо в браузере.</p>
+        </div>
+
+        <form class="link-form" id="linkForm" novalidate>
+          <div class="link-rows" id="linkRows" aria-live="polite"></div>
+
+          <button class="add-link-button" id="addLinkButton" type="button" hidden>
+            <span class="add-link-icon" aria-hidden="true">+</span>
+            <span>Добавить ссылку</span>
+          </button>
+
+          <div class="links-footer">
+            <div class="input-tools">
+              <button class="subtle-button" id="pasteButton" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="13" height="16" rx="2"/><path d="M9 5V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1M4 8v11a2 2 0 0 0 2 2h1M10 11h7M10 15h7"/></svg>
+                Вставить из буфера
+              </button>
+            </div>
+
+            <div class="links-footer-right">
+              <span class="link-counter" id="linkCounter">0<span>/ 3</span></span>
+              <button class="subtle-button clear-all" id="clearButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg>Очистить всё</button>
+              <button class="download-all-button" id="downloadAllButton" type="submit" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>
+                <span>Скачать всё</span>
+              </button>
+            </div>
+          </div>
+
+          <p class="form-message" id="formMessage" role="status" aria-live="polite"></p>
+        </form>
+
+        <div class="trust-badge">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3 4.5 6v5.5c0 4.4 3 7.7 7.5 9.5 4.5-1.8 7.5-5.1 7.5-9.5V6L12 3Z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span>Безопасно и без регистрации</span>
+        </div>
+      </section>
+
+      <section class="ad-slot" aria-label="Рекламное место"><span class="ad-label">РЕКЛАМА</span></section>
+
+      <section class="platforms-panel" aria-labelledby="platformsTitle">
+        <div class="platforms-heading">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <h2 id="platformsTitle">Поддерживаемые платформы</h2>
+        </div>
+        <div class="platform-grid">
+          <a class="platform-item" href="/youtube/"><img class="platform-logo" src="/platforms/youtube.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>YouTube</span></a>
+          <a class="platform-item" href="/tiktok/"><img class="platform-logo" src="/platforms/tiktok.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>TikTok</span></a>
+          <a class="platform-item" href="/instagram/"><img class="platform-logo" src="/platforms/instagram.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Instagram</span></a>
+          <a class="platform-item" href="/vk/"><img class="platform-logo" src="/platforms/vk.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>VK Видео</span></a>
+          <a class="platform-item" href="/vk-clips/"><img class="platform-logo" src="/platforms/vk-clips.webp" alt="" width="64" height="64" loading="lazy" decoding="async"><span>VK Клипы</span></a>
+          <a class="platform-item" href="/ok/" aria-current="page"><img class="platform-logo" src="/platforms/ok.svg" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Одноклассники</span></a>
+          <a class="platform-item" href="/pinterest/"><img class="platform-logo" src="/platforms/pinterest.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Pinterest</span></a>
+          <a class="platform-item" href="/twitch/"><img class="platform-logo" src="/platforms/twitch.png" alt="" width="64" height="64" loading="lazy" decoding="async"><span>Twitch</span></a>
+        </div>
+      </section>
+      <section class="about-download">
+        <div><h2>Как скопировать ссылку с ОК?</h2><p>Открой видео на ok.ru, выбери «Поделиться» и скопируй ссылку на сам ролик. Подойдут и адреса встроенного плеера ok.ru/videoembed/. Для закрытой публикации доступ может быть ограничен.</p></div>
+        <nav aria-label="Инструкции по скачиванию"><a href="/">Скачать видео по ссылке</a><a href="/phone/">На телефон</a><a href="/computer/">На компьютер</a><a href="/mp3/">Аудио MP3</a><a href="/fragment/">Фрагмент</a></nav>
+      </section>
+    </main>
+  <dialog class="fragment-dialog" id="fragmentDialog" aria-labelledby="fragmentDialogTitle">
+    <div class="fragment-dialog-shell">
+      <header class="fragment-dialog-header">
+        <div>
+          <span class="fragment-eyebrow">РЕДАКТОР ФРАГМЕНТА</span>
+          <h2 id="fragmentDialogTitle">Выбери нужный отрывок</h2>
+          <p class="fragment-video-title" id="fragmentVideoTitle"></p>
+        </div>
+        <button class="fragment-close-button" id="fragmentCloseButton" type="button" aria-label="Закрыть">×</button>
+      </header>
+
+      <section class="fragment-preview" aria-label="Предпросмотр выбранного отрывка">
+        <video id="fragmentVideo" controls playsinline preload="none" hidden></video>
+        <audio id="fragmentAudio" controls preload="none" hidden></audio>
+        <p class="fragment-preview-placeholder" id="fragmentPreviewPlaceholder">Выбери начало и конец, затем нажми «Предпросмотр».</p>
+        <p class="fragment-preview-status" id="fragmentPreviewStatus" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="fragment-range-section" aria-label="Временные границы фрагмента">
+        <div class="fragment-time-values">
+          <div class="fragment-time-field">
+            <label for="fragmentStartValue">НАЧАЛО</label>
+            <input id="fragmentStartValue" class="fragment-time-input" type="text" inputmode="text" autocomplete="off" maxlength="8" placeholder="00:00" value="00:00" aria-label="Время начала, формат минуты:секунды или часы:минуты:секунды">
+          </div>
+          <div class="fragment-time-field fragment-time-field-end">
+            <label for="fragmentEndValue">КОНЕЦ</label>
+            <input id="fragmentEndValue" class="fragment-time-input" type="text" inputmode="text" autocomplete="off" maxlength="8" placeholder="01:00" value="01:00" aria-label="Время окончания, формат минуты:секунды или часы:минуты:секунды">
+          </div>
+        </div>
+
+        <div class="fragment-slider-wrap">
+          <input id="fragmentStartSlider" class="fragment-slider fragment-slider-start" type="range" min="0" max="1" step="1" value="0" aria-label="Начало фрагмента">
+          <input id="fragmentEndSlider" class="fragment-slider fragment-slider-end" type="range" min="1" max="1" step="1" value="1" aria-label="Конец фрагмента">
+        </div>
+
+        <div class="fragment-duration-row">
+          <span>Длительность выбранного отрывка</span>
+          <strong id="fragmentSelectedDuration">00:01</strong>
+        </div>
+      </section>
+
+      <footer class="fragment-dialog-actions">
+        <button class="fragment-remove-button" id="fragmentClearButton" type="button">Убрать фрагмент</button>
+        <button class="fragment-preview-button" id="fragmentPreviewButton" type="button">Предпросмотр</button>
+        <button class="fragment-apply-button" id="fragmentApplyButton" type="button">Использовать фрагмент</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog id="guide" class="guide" aria-labelledby="guideHeading" aria-describedby="guideText">
+    <div id="guideScene" class="guide-scene">
+      <section id="demoSite" class="demo-site" aria-label="Пример страницы с видео">
+        <div class="demo-bar"><i></i><i></i><i></i><span>Пример · video.example</span></div>
+        <div class="demo-video">
+          <svg viewBox="0 0 640 226" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#453285"/><stop offset=".45" stop-color="#db79b5"/><stop offset=".72" stop-color="#ffbf8e"/><stop offset="1" stop-color="#735794"/></linearGradient>
+              <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#ffad8b"/><stop offset=".6" stop-color="#8662b4"/><stop offset="1" stop-color="#49397f"/></linearGradient>
+              <linearGradient id="fade" x2="0" y2="1"><stop stop-opacity="0"/><stop offset="1" stop-opacity=".8"/></linearGradient>
+              <path id="pine" d="M0 0l-4 14h2l-5 9h3l-6 10h8v6h4v-6h8L4 23h3l-5-9h2Z"/>
+              <g id="forest"><use href="#pine" y="12"/><use href="#pine" x="10"/><use href="#pine" x="21" y="9"/><use href="#pine" x="30" y="5"/><use href="#pine" x="38" y="18"/></g>
+            </defs>
+            <path fill="url(#sky)" d="M0 0h640v226H0z"/>
+            <g fill="#ffefdf"><circle cx="221" cy="21" r="1.6"/><circle cx="123" cy="42" r="1"/><circle cx="362" cy="24" r="1"/><circle cx="476" cy="37" r="1.4"/><circle cx="335" cy="66" r="1.5"/><circle cx="169" cy="56" r="1.4"/><path d="M287 32l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/></g>
+            <circle cx="381" cy="107" r="61" fill="#ffb987" opacity=".16"/><circle cx="381" cy="107" r="45" fill="#ffcb8c" opacity=".28"/><circle cx="381" cy="107" r="33" fill="#ffefb0"/>
+            <path d="M0 113L93 62l53 32 19-9 40 14 54-38 35 33 12-1 44 31 54-20 25 6 36-32 58 45 100-28 17 61H0" fill="#99609d"/>
+            <path d="M205 99l54-38 35 33-27-15 9 12-20-10-11 11 2-10zM429 110l36-32 27 21-24-11-8 9 1-6z" fill="#ffc2be"/>
+            <path d="M0 72l114 4 86 55 38-17 68 33 64-14 40 5 83-41 32 9 72-52 43 23v96H0" fill="#61458c"/>
+            <path d="M0 148H640V226H0z" fill="url(#lake)"/>
+            <path d="M130 160h120m-15 11h81m-40 9h32m31-29h67m-52 8h52m-30 6h21m-39 6h62m-54 9h29m-65 11h87" stroke="#ffe0a2" stroke-width="2" opacity=".7"/>
+            <path d="M0 70l124 33 52 30 55 11 47 15H0M640 82l-66 37-77 19-64 19h207" fill="#3c306d"/>
+            <path d="M0 126l155 31 111 47 65 22H0M640 114l-157 57-91 55h248" fill="#181638"/>
+            <g fill="#181638"><use href="#forest" transform="translate(67 55) scale(2.6)"/><use href="#forest" transform="translate(148 105) scale(1.7)"/><use href="#forest" transform="translate(206 143) scale(1.3)"/><use href="#forest" transform="translate(490 125) scale(1.4)"/><use href="#forest" transform="translate(541 72) scale(2.1)"/></g>
+            <path d="M0 169h640v57H0z" fill="url(#fade)"/>
+            <circle cx="320" cy="109" r="26" fill="#221839" fill-opacity=".72" stroke="#ffffff85"/>
+            <path d="M314 98v22l17-11z" fill="white"/>
+          </svg>
+          <div class="demo-track"><i></i></div>
+        </div>
+        <div class="demo-tools">
+          <strong>Закат в горах</strong>
+          <button type="button" id="demoShare" aria-expanded="false" aria-controls="demoCopy">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4l8 7-8 7v-4c-6 0-9 1-12 6 0-7 4-11 12-12Z"/></svg>Поделиться
+          </button>
+          <button type="button" id="demoCopy" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M5 16H3V3h13v2"/></svg><span>Копировать ссылку</span>
+          </button>
+          <svg id="demoCursor" viewBox="0 0 27 33" aria-hidden="true"><path fill="white" stroke="#181624" stroke-width="1.6" d="M2 2l22 17-11 1-6 10z"/></svg>
+        </div>
+      </section>
+      <button id="guideSpot" type="button" hidden></button>
+      <svg id="guideArrow" aria-hidden="true" hidden><path/><path/></svg>
+      <div id="guideBox" class="guide-box">
+        <div class="sima-stage"><button id="sima" type="button" aria-label="Поиграть с Симой"><img alt=""></button></div>
+        <div class="speech">
+          <div class="speaker"><span aria-hidden="true">✦</span> Сима</div>
+          <button id="guideClose" type="button" aria-label="Закрыть обучение">×</button>
+          <div aria-live="polite" aria-atomic="true" class="guide-copy">
+            <h2 id="guideHeading"></h2><p id="guideText"></p>
+          </div>
+          <div id="demoRange" hidden><span>00:05</span><i></i><span>00:15</span></div>
+          <div class="guide-actions">
+            <span id="guideCount"></span>
+            <button type="button" id="guideBack" aria-label="Предыдущий шаг">Назад</button>
+            <button type="button" id="guideNext">Дальше</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <footer class="site-footer"><a class="footer-brand" href="/">simpleloader</a>
+    <a href="/agreement/">Пользовательское соглашение</a>
+    <a href="/privacy/">Политика конфиденциальности</a>
+    <span>По вопросам работы сайта <span class="contact" title="Контакт появится позже">Связаться со мной · simpleloader.ru</span></span></footer>
+  </div>
+</body>
+</html>
