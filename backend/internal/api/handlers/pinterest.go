@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BitCoinOffical/SimpleLoader/internal/domain/models"
+	"github.com/BitCoinOffical/SimpleLoader/internal/platforms"
 )
 
 const (
@@ -1002,7 +1003,7 @@ func (e *pinterestExtractor) resolvePinURL(ctx context.Context, rawURL string) (
 	}
 	if finalURL.Scheme != "https" || finalURL.User != nil ||
 		(finalURL.Port() != "" && finalURL.Port() != "443") ||
-		!isPinterestHost(finalURL.Hostname()) || strings.EqualFold(finalURL.Hostname(), "pin.it") {
+		(!isPinterestHost(finalURL.Hostname()) && platforms.Name(strings.ToLower(finalURL.Hostname())) != "Pinterest") || strings.EqualFold(finalURL.Hostname(), "pin.it") {
 		return "", errors.New("Pinterest short link resolved to a non-Pinterest destination")
 	}
 	id := pinterestPinID(finalURL.String())
