@@ -30,6 +30,7 @@ ENV HOME=/home/app
 ENV XDG_CACHE_HOME=/tmp/yt-dlp-cache
 ENV TMPDIR=/tmp
 
+RUN mkdir -p /events && chown 10001:10001 /events && chmod 700 /events
 WORKDIR /app
 USER 10001:10001
 
@@ -47,6 +48,7 @@ RUN apt-get update && \
 
 COPY --from=builder /out/egress-proxy /app/egress-proxy
 
+RUN mkdir -p /events && chown 10001:10001 /events && chmod 700 /events
 WORKDIR /app
 USER 10001:10001
 
