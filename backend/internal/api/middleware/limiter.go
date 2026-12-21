@@ -42,6 +42,7 @@ type ClientLimiter struct {
 	config      limiterConfig
 	activeTotal int
 	nextCleanup time.Time
+	waiting     chan struct{}
 }
 
 func DefaultClientLimiterConfig() ClientLimiterConfig {
@@ -76,6 +77,7 @@ func NewClientLimiterWithConfig(config ClientLimiterConfig) (*ClientLimiter, err
 
 	return &ClientLimiter{
 		clients: make(map[string]*clientState),
+		waiting: make(chan struct{}, 12),
 		config: limiterConfig{
 			requestsPerMinute:   config.RequestsPerMinute,
 			burst:               config.Burst,
@@ -165,11 +167,11 @@ func (l *ClientLimiter) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		if !l.TryAcquire(ip, now) {
+		if !l.TryAcquire(ip, now) && !l.waitForDownload(c, ip) {
 			c.Header("Retry-After", "1")
 			c.AbortWithStatusJSON(429, gin.H{
 				"code":  "concurrency_limit",
-				"error": "Уже выполняются три задачи. Дождитесь завершения одной из них.",
+				"error": "Сервер занят. Дождитесь завершения активных задач и повторите попытку.",
 			})
 			return
 		}
@@ -239,4 +241,34 @@ func setRetryAfter(c *gin.Context, duration time.Duration) {
 		seconds = 1
 	}
 	c.Header("Retry-After", strconv.Itoa(seconds))
+}
+
+// Bound both waiting requests and time. Only native downloads wait, and
+// the request has already consumed its rate token.
+func (l *ClientLimiter) waitForDownload(c *gin.Context, ip string) bool {
+	if _, ok := c.Writer.(*receiptWriter); !ok {
+		return false
+	}
+	select {
+	case l.waiting <- struct{}{}:
+		defer func() { <-l.waiting }()
+	default:
+		return false
+	}
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-tick.C:
+			if l.TryAcquire(ip, time.Now()) {
+				return true
+			}
+		}
+	}
 }
