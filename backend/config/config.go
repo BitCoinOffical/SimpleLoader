@@ -42,7 +42,7 @@ type RateLimitConfig struct {
 	RequestsPerMinute   float64       `env:"RATE_LIMIT_REQUESTS_PER_MINUTE" envDefault:"10"`
 	Burst               float64       `env:"RATE_LIMIT_BURST" envDefault:"6"`
 	MaxConcurrentPerIP  int           `env:"RATE_LIMIT_MAX_CONCURRENT_PER_IP" envDefault:"3"`
-	MaxConcurrentGlobal int           `env:"RATE_LIMIT_MAX_CONCURRENT_GLOBAL" envDefault:"12"`
+	MaxConcurrentGlobal int           `env:"RATE_LIMIT_MAX_CONCURRENT_GLOBAL" envDefault:"4"`
 	MaxTrackedClients   int           `env:"RATE_LIMIT_MAX_TRACKED_CLIENTS" envDefault:"20000"`
 	ClientTTL           time.Duration `env:"RATE_LIMIT_CLIENT_TTL" envDefault:"15m"`
 }
