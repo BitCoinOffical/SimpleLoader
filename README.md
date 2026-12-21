@@ -20,7 +20,7 @@ The handler reuses validated HLS format metadata for up to three minutes in the 
 
 ## Site content
 
-Update OPERATOR and CONTACT in deploy/legal.py and the footer in deploy/build-pages.py before publishing. Run `python3 -B deploy/build-pages.py` to regenerate the downloader pages, agreement, privacy policy and sitemap. The interactive tutorial uses deploy/guide.html and frontend/guide.js.
+Set OPERATOR in deploy/legal.py to the actual operator details before publication. CONTACT supplies the email address for both documents and every downloader footer. Review the retention policy and service providers whenever deployment settings change. Run `python3 -B deploy/build-pages.py` to regenerate the downloader pages, agreement, privacy policy and sitemap. The interactive tutorial uses deploy/guide.html and frontend/guide.js.
 
 ## Security design
 
