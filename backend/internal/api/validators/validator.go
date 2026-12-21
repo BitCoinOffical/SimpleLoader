@@ -6,39 +6,11 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/BitCoinOffical/SimpleLoader/internal/platforms"
 	"github.com/go-playground/validator/v10"
 )
 
 const maxSourceURLLength = 2048
-
-var allowedHosts = map[string]struct{}{
-	"youtube.com":       {},
-	"www.youtube.com":   {},
-	"m.youtube.com":     {},
-	"music.youtube.com": {},
-	"youtu.be":          {},
-	"tiktok.com":        {},
-	"www.tiktok.com":    {},
-	"m.tiktok.com":      {},
-	"vm.tiktok.com":     {},
-	"vt.tiktok.com":     {},
-	"twitch.tv":         {},
-	"www.twitch.tv":     {},
-	"m.twitch.tv":       {},
-	"clips.twitch.tv":   {},
-	"instagram.com":     {},
-	"www.instagram.com": {},
-	"instagr.am":        {},
-	"vk.com":            {},
-	"www.vk.com":        {},
-	"m.vk.com":          {},
-	"vkvideo.ru":        {},
-	"pinterest.com":     {},
-	"www.pinterest.com": {},
-	"pinterest.ru":      {},
-	"www.pinterest.ru":  {},
-	"pin.it":            {},
-}
 
 func ParseAllowedURL(value string) (*url.URL, error) {
 	if value == "" || len(value) > maxSourceURLLength || value != strings.TrimSpace(value) || strings.ContainsAny(value, "\r\n\t\\") {
@@ -72,7 +44,7 @@ func ParseAllowedURL(value string) (*url.URL, error) {
 		return nil, errors.New("IP address URLs are not allowed")
 	}
 
-	if _, ok := allowedHosts[host]; !ok {
+	if platforms.Name(host) == "" {
 		return nil, errors.New("URL hostname is not allowed")
 	}
 
