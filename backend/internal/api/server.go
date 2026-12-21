@@ -54,9 +54,11 @@ func NewServer(h *handlers.Handlers, cfg ServerConfig, logger *zap.Logger) (*Ser
 	}
 	engine.HandleMethodNotAllowed = true
 	engine.Use(
+		middleware.ErrorEvents(),
 		middleware.RequestLogger(logger),
-		gin.Recovery(),
+		recoverRequests(logger),
 		middleware.SecurityHeaders(),
+		middleware.DownloadReceipt(),
 		middleware.RequestLimits(),
 	)
 
@@ -130,5 +132,25 @@ func (s *Server) Run(ctx context.Context) error {
 			return fmt.Errorf("HTTP server stopped: %w", err)
 		}
 		return nil
+	}
+}
+
+// Gin Recovery swallows ErrAbortHandler, which would finalize a broken body.
+func recoverRequests(logger *zap.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			if v := recover(); v != nil {
+				if v != http.ErrAbortHandler {
+					logger.Error("HTTP handler panic", zap.String("route", c.FullPath()), zap.Stack("stack"))
+				}
+				if v == http.ErrAbortHandler || c.Writer.Written() {
+					panic(http.ErrAbortHandler)
+				}
+				c.Header("Content-Disposition", "")
+				c.Header("Content-Length", "")
+				c.AbortWithStatus(http.StatusInternalServerError)
+			}
+		}()
+		c.Next()
 	}
 }
