@@ -48,7 +48,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	proxy, err := egressproxy.StartOnWithLogger(ctx, network.SystemResolver(), "172.31.0.2:3128", logger)
+	resolver, err := network.EgressResolver(os.Getenv("EGRESS_DNS_FALLBACK"))
+	if err != nil {
+		logger.Fatal("Invalid DNS configuration", zap.Error(err))
+	}
+	proxy, err := egressproxy.StartOnWithLogger(ctx, resolver, "172.31.0.2:3128", logger)
 	if err != nil {
 		logger.Fatal("failed to start egress proxy", zap.Error(err))
 	}
