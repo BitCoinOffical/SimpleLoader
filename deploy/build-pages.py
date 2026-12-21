@@ -1,7 +1,7 @@
 """Regenerate the public HTML files. No runtime framework or build service."""
 
 import json
-from legal import render_documents
+from legal import CONTACT_LINK, render_documents
 from html import escape
 from pathlib import Path
 from string import Template
@@ -122,10 +122,10 @@ pages = {
         "Нажми «Изменить фрагмент». Например, чтобы получить десять секунд с начала второй минуты, задай 01:00 и 01:10. Проверь предпросмотр и нажми «Использовать фрагмент». Вернуть всю запись можно кнопкой «Убрать фрагмент» в редакторе.",
     ),
 }
-footer = """<footer class="site-footer"><a class="footer-brand" href="/">simpleloader</a>
+footer = f"""<footer class="site-footer"><a class="footer-brand" href="/">simpleloader</a>
     <a href="/agreement/">Пользовательское соглашение</a>
     <a href="/privacy/">Политика конфиденциальности</a>
-    <span>По вопросам работы сайта <span class="contact" title="Контакт появится позже">Связаться со мной · simpleloader.ru</span></span></footer>"""
+    <span>Связаться с нами {CONTACT_LINK}</span></footer>"""
 
 
 def route(key):

@@ -70,6 +70,29 @@ class Page(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(b"payload")
 
 
+def check_contacts(page, slug):
+    addresses = page.locator("a.contact")
+    assert addresses.count() > 0, slug
+    subjects = []
+    for link in addresses.all():
+        target = url.urlsplit(link.get_attribute("href"))
+        assert link.is_visible() and target.scheme == "mailto", slug
+        assert target.path == link.inner_text() == "support@simpleloader.ru"
+        if target.query:
+            params = url.parse_qs(target.query)
+            assert set(params) == {"subject"}
+            subjects.extend(params["subject"])
+    if slug in ("agreement", "privacy"):
+        assert page.locator(".legal-meta a.contact").is_visible()
+        assert page.evaluate("""() => [...document.querySelectorAll('nav a')].every(
+            a => a.hash && document.getElementById(a.hash.slice(1)))""")
+        expected = ({"Обращение правообладателя", "Поддержка SimpleLoader"}
+                    if slug == "agreement" else {"Персональные данные"})
+        assert set(subjects) == expected
+    else:
+        assert page.locator(".site-footer a.contact").is_visible()
+
+
 os.chdir(Path(__file__).resolve().parents[2] / "frontend")
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
 threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -88,6 +111,7 @@ with sync_playwright() as pw:
     assert p.locator(".trust-badge").inner_text().strip() == "Безопасно и без регистрации"
     assert p.locator(".topbar a[href='/privacy/']").is_visible()
     assert p.locator(".topbar a[href='/agreement/']").is_visible()
+    check_contacts(p, "")
     p.click("#helpButton")
     p.wait_for_function('document.querySelector("#sima img").naturalWidth>0')
     p.click("#sima")
@@ -200,6 +224,7 @@ with sync_playwright() as pw:
         p.goto(f"http://127.0.0.1:{s.server_port}/" + str(path) + "/")
         assert p.locator("h1").count() == 1
         assert p.locator("a[href='/ok/']").count() == 0
+        check_contacts(p, str(path))
         if str(path) == "rutube":
             assert "RUTUBE" in p.locator("h1").inner_text()
             logo = p.locator(".platform-item[aria-current='page'][href='/rutube/'] img")
