@@ -518,3 +518,15 @@ html.tour-open { overflow:hidden; scroll-behavior:auto; }
   #guideCount { font-size:11px; }
   #guideClose,.on-right #guideClose { right:1px; left:auto; top:0; }
 }
+
+.analytics-choice {
+  display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:10px;
+  width:min(880px,100% - 32px); margin:24px auto; padding:14px;
+  font-size:14px; line-height:1.5; color:#d8d7e1; background:var(--surface);
+  border:1px solid var(--line); border-radius:12px;
+}
+.analytics-choice a, .analytics-settings { color:#ccbbf6; text-decoration:underline; text-underline-offset:3px; }
+.analytics-choice button { padding:9px 14px; border:1px solid #555165; border-radius:8px; color:var(--ink); background:#26242f; }
+.analytics-choice button:hover { background:#393449; }
+.analytics-settings { background:none; border:0; font-size:13px; padding:6px; }
+.legal .analytics-settings { display:block; margin-top:16px; padding-left:0; }
