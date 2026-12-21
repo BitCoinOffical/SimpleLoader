@@ -2,17 +2,37 @@
 
 Web service and HTTP API for inspecting video links and streaming video or MP3 audio.
 
+See [ПРОВЕРКА.md](ПРОВЕРКА.md) for deployment notes, known upstream failures and current test results. Run `sh deploy/verify-sources.sh` during maintenance to decode complete real streams from the API container.
+
+## Source addresses
+
+The form and Go API share the exact hostname list in `backend/internal/platforms/hosts.json`. Run `python3 -B deploy/build-pages.py` from the project root after edits, then rebuild the frontend and backend. Keep the proxy's outbound list separate.
+
+Regional Pinterest pins, YouTube privacy embeds, Twitch player recordings, mobile TikTok videos and VK Live recordings are converted to extractor URLs. Both numeric RUTUBE embed paths are supported. Instagram share and vk.cc links must resolve to a post or recording on their own platform. If a link opens a login or another redirect, use the direct video URL.
+
+## RUTUBE
+
+The public page is `/rutube/`. The frontend and API accept direct HTTPS links to individual public videos, Shorts and embedded players on rutube.ru, www.rutube.ru and m.rutube.ru. The API extracts the video ID and drops share parameters. Channels, playlists, private links and live URLs are unsupported. The proxy also permits rtbcdn.ru for media delivery. VK still uses okcdn.ru as a media CDN.
+
+Shares on `https://r2be.ru/<code>` also work in the form, API, previews and ZIP batches. Each code retains its case. Share parameters are dropped before the request. The API asks the shortener for its first redirect through the restricted proxy, validates it as a public RUTUBE recording, and caches up to 128 successful mappings for three minutes. A RUTUBE metadata or playback 404 stops automatic retries and is reported as an unavailable recording.
+
+The handler reuses validated HLS format metadata for up to three minutes in the shared 64-entry RAM cache (at most 64 KiB per RUTUBE entry). It feeds the metadata to yt-dlp on stdin. The next attempt requests fresh data after a failed start. Video is remuxed to MP4, with one-thread encoding only for short cuts starting after zero. MP3 uses an audio track or the lowest available combined rendition. No additional service or persistent media directory is required.
+
+## Site content
+
+Update OPERATOR and CONTACT in deploy/legal.py and the footer in deploy/build-pages.py before publishing. Run `python3 -B deploy/build-pages.py` to regenerate the downloader pages, agreement, privacy policy and sitemap. The interactive tutorial uses deploy/guide.html and frontend/guide.js.
+
 ## Security design
 
 - Source URLs must use HTTPS on port 443 and an exact approved platform hostname.
 - The API container has no external network route. It can reach only the dedicated egress-proxy service on a Docker internal network. The proxy explicitly selects the external bridge as its default gateway using Compose `gw_priority`.
 - The egress proxy is a separate, non-root container. It listens only on the private application-network interface, not on its Internet-facing interface. It accepts only HTTPS CONNECT requests to approved provider/CDN hostnames and port 443.
-- Before each outbound connection, the proxy resolves the destination, rejects the whole DNS response if any address is non-public, and connects to a validated IP address directly. This prevents a second DNS lookup from changing the target between validation and connection.
+- Before each outbound connection, the proxy obtains public IPv4 addresses with a 30-second bounded cache, rejects the whole DNS response if any address is non-public, and connects to a validated IP address directly. This prevents a second DNS lookup from changing the target between validation and connection.
 - The proxy has bounded DNS and connect timeouts, a maximum of 96 active tunnels, a two-minute idle timeout that applies to the tunnel as a whole (a silent request direction never interrupts a streaming response), a 30-second timeout for half-closed tunnels, a bounded HTTP header size, and a health endpoint that is not published to the host.
 - yt-dlp configuration files and plugin directories are disabled. Remote component downloads, updates, and execution hooks are disabled. The matching EJS package is installed in the image. The proxy is passed explicitly and proxy environment variables are overwritten for child processes.
 - yt-dlp 2026.11.23 is pinned and installed with its default extra; pip resolves the compatible yt-dlp-ejs version required by that release (0.8.0). Deno 2.9.9 is installed as the JavaScript runtime. The runtime does not download challenge scripts from GitHub.
-- Each source request has a 45-second metadata timeout, a 20-minute full-download timeout, a 45-minute timeout for fragments assembled on the server, or a 140-minute timeout for streamed fragments. Downloads are streamed with a 1 GiB cap. Batch downloads use a 140-minute timeout. Only the last 16 KiB of downloader stderr are kept, and format identifiers are validated before being passed to yt-dlp.
-- The API limits each client IP to 10 requests per minute with a burst of 6 and no more than 3 concurrent API requests. The process also has a global limit of 12 concurrent API requests. A burst of 6 supports a normal three-link flow that performs three metadata requests followed by three download requests. IPv6 clients are grouped by /64.
+- Each source request has a 45-second metadata timeout, a 140-minute full-download timeout, a 45-minute timeout for fragments assembled on the server, or a 140-minute timeout for streamed fragments. Downloads are streamed with an 8 GiB per-item cap. Batch downloads use a 140-minute timeout. Only the last 16 KiB of downloader stderr are kept, and format identifiers are validated before being passed to yt-dlp.
+- The API limits each client IP to 10 requests per minute with a burst of 6 and no more than 3 concurrent API requests. The process also has a global limit of 4 concurrent API requests. A burst of 6 supports a normal three-link flow that performs three metadata requests followed by three download requests. IPv6 clients are grouped by /64.
 - The API and proxy run as non-root users in read-only containers with dropped Linux capabilities, no-new-privileges, PID limits, and resource limits. IPv6 is disabled in both containers.
 - The host firewall script enables bridge netfilter, blocks special-use/private destinations from the egress-proxy bridge, blocks proxy-to-API initiated connections, and blocks bridge-originated traffic to host services. This requires Docker’s iptables firewall backend and the Linux br_netfilter module.
 
@@ -22,8 +42,9 @@ The egress proxy and API share a private Docker bridge so the API can reach the 
 
 ## Run
 
-The deployment uses Docker Compose 2.33.1 or later for explicit `gw_priority` routing and four containers:
+The deployment uses Docker Compose 2.33.1 or later for explicit `gw_priority` routing and five containers.
 
+- The `metrics` service collects error categories over a local FIFO and owns the private SQLite volume. Use `docker compose exec -T metrics python /app/collector.py report` to read recent errors and daily totals. The operator must restrict Docker and host access.
 - `frontend`: static web interface and same-origin API reverse proxy; no external network route.
 - `video-services`: API and yt-dlp; no direct Internet route.
 - `egress-proxy`: the only container with external network access; only approved provider/CDN HTTPS destinations are allowed.
@@ -69,9 +90,9 @@ The frontend is a static HTML, CSS, and JavaScript application served by Nginx. 
 - `GET /api/v1/video/download?url=...&format_id=...&mode=video` to stream video.
 - `GET /api/v1/video/download?url=...&mode=audio` to transcode the best audio-only stream to MP3 and stream it to the client.
 
-The interface accepts up to three URLs, analyzes them concurrently, and shows thumbnail/metadata cards below the input. Users can download video or MP3 audio, select video quality, choose a time fragment in a dialog, preview the first 30 seconds of the selected range, and download individual items or one ZIP archive. Fragment length is not limited (positions up to 48 hours); a selected fragment can be removed again with the "Убрать фрагмент" button, after which the whole recording is downloaded. Fragments require a finite-duration recording; active live streams are rejected. Short fragments (video up to 10 minutes, audio up to 60 minutes) are assembled one at a time in a RAM-backed Docker tmpfs scratch directory (up to 240 MiB, output up to 120 MiB), which yields a regular seekable file with a known size; the directory is removed immediately after the response. Longer fragments, and short ones that do not fit, are streamed without touching the scratch space: `yt-dlp --download-sections -o -` -> FFmpeg (MP3 encoding, or stream-copy repackaging into fragmented MP4) -> HTTP response. A streamed response has no Content-Length; if it breaks off after the first byte the server drops the connection so the browser reports a failed download instead of keeping a truncated file. Preview generation is limited to 30 seconds and 24 MiB, with a 48 MiB scratch cap, and is buffered in memory before it is sent to the browser. Loading, unsupported-link, server-error, and rate-limit messages are shown in Russian. The layout is responsive. No frontend framework or package installation is required.
+The interface accepts up to three URLs, analyzes them concurrently, and shows thumbnail/metadata cards below the input. Users can download video or MP3 audio, select video quality, choose a time fragment in a dialog, preview the first 30 seconds of the selected range, and download individual items or one ZIP archive. Fragment length is not limited (positions up to 48 hours); a selected fragment can be removed again with the "Убрать фрагмент" button, after which the whole recording is downloaded. Fragments require a finite-duration recording; active live streams are rejected. The frontend sends delivery=stream for every download, including ZIP files. Video is normally remuxed to fragmented MP4 and cuts may start at an earlier keyframe. For more precise cuts, streamed VK, Instagram, RUTUBE and TikTok video segments of up to 60 seconds with a nonzero start use one x264 encoding thread. The same applies to their previews. VK Clips links can be pasted directly or shared from a feed with the selected clip in the z parameter. A public post may still be unavailable from the server network. Audio is encoded as MP3. The old file-based API for short fragments remains available without the stream parameter (10 minutes for video, 60 for audio, maximum output 120 MiB). Preview generation is limited to 30 seconds and 24 MiB, with a 48 MiB scratch cap, and is buffered in memory before it is sent to the browser. Loading, unsupported-link, server-error, and rate-limit messages are shown in Russian. The layout is responsive. No frontend framework or package installation is required.
 
-The repository includes `.env.example`. Create your local configuration with `cp .env.example .env`; the `.env` file is deliberately excluded from shared archives so local credentials are not overwritten or disclosed. Compose passes `.env` into the API container; `config.NewLoad` parses each config section and validates it at startup. Keep production credentials out of `.env.example`.
+The archive contains a production .env with non-secret Compose defaults. For a fresh checkout use `cp .env.example .env` only if no local configuration exists. Keep existing deployment-specific settings. Compose passes `.env` into the API container; `config.NewLoad` parses each config section and validates it at startup. Keep production credentials out of `.env.example`.
 
 Runtime variables:
 
@@ -81,11 +102,12 @@ Runtime variables:
 | `DEBUG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 | `PORT` | `8080` | Go API listen port; keep in sync with Nginx and health check |
 | `EGRESS_PROXY_URL` | required | Internal egress proxy address |
+| `EGRESS_DNS_FALLBACK` | `1.1.1.1` | Egress proxy only. Public IPv4 resolver used after a system DNS error. Set `off` to disable. |
 | `TRUSTED_PROXIES` | empty | Comma-separated trusted proxy CIDRs |
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | `10` | Token refill rate per client IP |
 | `RATE_LIMIT_BURST` | `6` | Token burst per client IP; supports three metadata lookups followed by one ZIP download request |
 | `RATE_LIMIT_MAX_CONCURRENT_PER_IP` | `3` | Maximum active requests per client IP |
-| `RATE_LIMIT_MAX_CONCURRENT_GLOBAL` | `12` | Maximum active API requests across the process |
+| `RATE_LIMIT_MAX_CONCURRENT_GLOBAL` | `4` | Maximum active API requests across the process |
 | `RATE_LIMIT_MAX_TRACKED_CLIENTS` | `20000` | Bound on in-memory client state |
 | `RATE_LIMIT_CLIENT_TTL` | `15m` | Idle client-state expiry |
 | `SERVER_SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown deadline |
@@ -118,13 +140,21 @@ Pinterest uses a dedicated Go extractor instead of yt-dlp's `PinResource` metada
 
 ## Streaming model and diagnostics
 
-Full downloads are piped `yt-dlp -> (FFmpeg for MP3) -> HTTP response` with a fixed 256 KiB relay buffer; nothing is written to persistent storage. For segmented sources (HLS/DASH) yt-dlp keeps the fragment it is currently downloading in a temporary file in its working directory, so every stream runs in its own directory under the RAM-backed `/tmp` and that directory is deleted when the response ends. Streams download one fragment at a time: this gives back-pressure, so a slow client can never make fragments accumulate in memory. A selected video-only quality is merged with the best audio track; when yt-dlp has to merge two formats while writing to stdout it produces MPEG-TS.
+Site downloads use a pooled 256 KiB copy buffer and a 32 KiB startup buffer per active transfer. Each process runs in an isolated tmpfs directory which is deleted when the response ends. Native HLS downloads use one segment worker and fail on unavailable fragments. Twitch HLS uses the AAC bitstream filter when repackaging MPEG-TS. Pinterest streams via FFmpeg through the restricted proxy, with the CDN URL re-resolved for a retry.
+
+API requests without try can restart once before the first client write. The browser makes up to three attempts for a transient failure, including the initial request. It sends try=0, 1 or 2. ZIP requests share that budget. Individual segments can be retried twice. Partial ZIP failures are listed in download-errors.txt. Startup timeout is 45 seconds per attempt, or 95 seconds for direct Twitch VOD audio. After commitment a 90-second inactivity timer cancels the pipeline. A failed transfer aborts the HTTP response. Range resume is not supported. The site requests a short-lived first-party receipt cookie using a random 24-hex-digit ID. It reports response start, not final disk persistence. Errors before streaming use HTTP 204 plus a status cookie to avoid downloading JSON. Clients without a receipt retain normal error codes and JSON. Up to 12 site downloads may wait eight seconds for a free execution slot. Rate limits remain in force.
+
+### Twitch VOD audio
+
+For public /videos/ recordings, the MP3 streaming path asks yt-dlp for the audio playlist, selects overlapping HLS segments, and supplies the initialization map and media bytes to one FFmpeg process in order. A maximum of four requests per job are in flight, with up to 2 MiB of payload per part. Transient errors and incomplete parts are retried up to twice before any bytes of that part enter the encoder. All requests use the configured proxy. Unsupported playlist layouts use the existing yt-dlp path when no bytes have been committed. No full recording or MP3 is stored on the server.
+
+Run `sh deploy/verify-twitch-audio.sh` from the Compose directory to stream and decode the reported 47:46 interval through the running API. For another public VOD, supply the URL, start and end in seconds as three arguments. The script checks EOF and decoded duration with a half-second tolerance. Run when the server has spare capacity, since decoding uses additional CPU.
 
 A failed download is logged with `cause` (`client_disconnected`, `server_time_limit` or `downloader_failed`), elapsed time, bytes sent, the downloader exit status and a sanitized tail of its stderr. `client_disconnected` means the browser or a reverse proxy in front of the API closed the request. The egress proxy logs one debug line per tunnel (`egress tunnel closed`) with byte counters and the reason each side ended (`eof`, `idle_timeout`, `read_error: ...`).
 
 If a TLS reverse proxy is placed in front of `127.0.0.1:8080`, disable response buffering for `/api/` and raise its read/send timeouts to match the 145-minute limits used here; a default 60-second read timeout cancels downloads whose first byte takes longer to prepare.
 
-`deploy/verify-downloads.sh` runs real downloads through the egress proxy from inside the API container and checks every result with ffprobe. Run it on the server after each deployment; it is the only check that proves a provider actually works.
+Run `sh deploy/verify-downloads.sh "URL"` from the Compose directory. The script calls the API inside the container, drains each fragment and probes a prefix of each result. Full-file checks stop at 2 MiB by default, so client cancellation logs are expected. Set `VERIFY_FULL=1` to read complete downloads. The test does not cover the public TLS proxy or browser.
 
 ## Tests
 
