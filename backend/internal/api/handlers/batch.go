@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BitCoinOffical/SimpleLoader/internal/api/validators"
+	"github.com/BitCoinOffical/SimpleLoader/internal/metrics"
 	"github.com/gin-gonic/gin"
 	"github.com/lrstanley/go-ytdlp"
 	"go.uber.org/zap"
@@ -81,9 +83,11 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 		return
 	}
 
+	streamMode := c.Query("delivery") == "stream"
 	items := make([]normalizedBatchItem, 0, len(request.Items))
 	for _, item := range request.Items {
-		if _, err := validators.ParseAllowedURL(item.URL); err != nil {
+		source, err := validators.NormalizeSourceURL(item.URL)
+		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Одна из ссылок не поддерживается или указана неверно."})
 			return
 		}
@@ -102,8 +106,11 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 			return
 		}
 		ext := normalizeVideoExtension(item.Ext)
+		if streamMode {
+			ext = "mp4"
+		}
 		items = append(items, normalizedBatchItem{
-			URL:      item.URL,
+			URL:      source,
 			Mode:     item.Mode,
 			FormatID: item.FormatID,
 			Ext:      ext,
@@ -112,8 +119,17 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 		})
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), batchDownloadTimeout)
+	ctx, cancel := context.WithTimeout(clientContext(c), batchDownloadTimeout)
 	defer cancel()
+
+	// Resolve only after all items have passed validation, before writing ZIP headers.
+	for i := range items {
+		source, ok := h.resolveShare(c, items[i].URL)
+		if !ok {
+			return
+		}
+		items[i].URL = source
+	}
 
 	c.Header("Content-Type", "application/zip")
 	c.Header("Content-Disposition", `attachment; filename="simpleloader-downloads.zip"`)
@@ -147,23 +163,29 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 
 		var written int64
 		var streamErr error
-		mediaURL, referer, isPinterestMedia, resolveErr := h.resolvePinterestMedia(ctx, item.URL, item.FormatID)
-		if resolveErr != nil {
-			streamErr = resolveErr
-		} else if isPinterestMedia {
-			if item.Section != nil {
-				written, streamErr = h.streamDownloadedSectionWithReferer(ctx, mediaURL, "", item.Audio, item.Section, false, referer, entry)
-			} else {
-				written, streamErr = h.streamDownloadedMediaWithReferer(ctx, mediaURL, "", item.Audio, referer, entry)
-			}
-		} else if item.Section != nil {
-			written, streamErr = h.batchSection(ctx, item, entry)
-		} else if h.streamer == nil {
-			streamErr = errors.New("media streamer is unavailable")
+		if streamMode {
+			written, streamErr = h.streamWebMedia(ctx, item.URL, item.FormatID, item.Audio, item.Section, entry)
 		} else {
-			written, streamErr = h.streamer(ctx, item.URL, item.FormatID, item.Audio, entry)
+			mediaURL, referer, isPinterestMedia, resolveErr := h.resolvePinterestMedia(ctx, item.URL, item.FormatID)
+			if resolveErr != nil {
+				streamErr = resolveErr
+			} else if isPinterestMedia {
+				if item.Section != nil {
+					written, streamErr = h.streamDownloadedSectionWithReferer(ctx, mediaURL, "", item.Audio, item.Section, false, referer, entry)
+				} else {
+					written, streamErr = h.streamDownloadedMediaWithReferer(ctx, mediaURL, "", item.Audio, referer, entry)
+				}
+			} else if item.Section != nil {
+				written, streamErr = h.batchSection(ctx, item, entry)
+			} else if h.streamer == nil {
+				streamErr = errors.New("media streamer is unavailable")
+			} else {
+				written, streamErr = h.streamer(ctx, item.URL, item.FormatID, item.Audio, entry)
+			}
 		}
 		if streamErr != nil {
+			attempt, _ := ctx.Value(clientAttemptKey{}).(int)
+			metrics.Send(item.URL, "item", "partial", 502, attempt)
 			failures = append(failures, fmt.Sprintf("%s: загрузка завершилась с ошибкой; файл может быть неполным", name))
 			if h.logger != nil {
 				h.logger.Warn("Batch media item failed", zap.Int("item", index+1), zap.Int64("bytes_written", written), zap.Bool("request_cancelled", ctx.Err() != nil), zap.Error(streamErr))
@@ -171,7 +193,17 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 		}
 	}
 
-	if len(failures) > 0 && ctx.Err() == nil && !batchOutput.exceeded {
+	if ctx.Err() != nil || batchOutput.exceeded || (streamMode && len(failures) == len(items) && !c.Writer.Written()) {
+		if c.Writer.Written() {
+			abortResponse(c)
+			return
+		}
+		c.Header("Content-Disposition", "")
+		c.Header("Content-Type", "application/json; charset=utf-8")
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось сформировать архив."})
+		return
+	}
+	if len(failures) > 0 {
 		if entry, err := archive.Create("download-errors.txt"); err == nil {
 			_, _ = io.WriteString(entry, "Некоторые файлы могли загрузиться не полностью:\n\n"+strings.Join(failures, "\n")+"\n")
 		}
@@ -181,6 +213,7 @@ func (h *VideoHandler) DownloadAll(c *gin.Context) {
 		if h.logger != nil {
 			h.logger.Warn("Batch archive did not complete", zap.Bool("archive_close_failed", err != nil), zap.Bool("size_limit_exceeded", batchOutput.exceeded), zap.Int("items", len(items)))
 		}
+		abortResponse(c)
 	}
 }
 
@@ -241,6 +274,13 @@ const (
 	maxPreviewScratchBytes = int64(48 << 20)
 )
 
+// Some recorded posts (including TikTok) omit is_live. yt-dlp's
+// "is_live!=true" rejects those silently, while !is_live accepts false
+// or absent and still excludes live streams. Duration remains mandatory.
+func sectionFilter(section *mediaSection) string {
+	return fmt.Sprintf("!is_live&duration>=%.3f", section.End)
+}
+
 func newSectionDownloadCommand(proxyURL, formatID string, audioOnly bool, section *mediaSection, preview bool, outputTemplate, referer string) *ytdlp.Command {
 	command := newDownloader(proxyURL).Output(outputTemplate).ConcurrentFragments(sectionConcurrentFragments)
 	if referer != "" {
@@ -256,7 +296,7 @@ func newSectionDownloadCommand(proxyURL, formatID string, audioOnly bool, sectio
 		command.Format(videoFormatSelector(formatID))
 	}
 	if section != nil {
-		command.DownloadSections(sectionArgument(section)).MatchFilters(fmt.Sprintf("is_live!=true&duration>=%.3f", section.End))
+		command.DownloadSections(sectionArgument(section)).MatchFilters(sectionFilter(section))
 	}
 	if preview && !audioOnly {
 		command.Format("best[height<=480][ext=mp4]/best[height<=480]/best").RecodeVideo("mp4")
@@ -281,7 +321,7 @@ func newSectionStreamCommand(proxyURL, formatID string, audioOnly bool, section 
 	} else if formatID != "" {
 		command.Format(videoFormatSelector(formatID))
 	}
-	command.DownloadSections(sectionArgument(section)).MatchFilters(fmt.Sprintf("is_live!=true&duration>=%.3f", section.End))
+	command.DownloadSections(sectionArgument(section)).MatchFilters(sectionFilter(section))
 	return command
 }
 
@@ -323,7 +363,7 @@ func newFragmentRemuxer(ctx context.Context, input io.Reader, environment []stri
 		"-loglevel", "error",
 		"-nostdin",
 		"-i", "pipe:0",
-		"-map", "0:v:0?",
+		"-map", "0:v:0",
 		"-map", "0:a:0?",
 		"-codec", "copy",
 		"-strict", "experimental",
@@ -337,6 +377,59 @@ func newFragmentRemuxer(ctx context.Context, input io.Reader, environment []stri
 	return command
 }
 
+// Twitch and RUTUBE HLS typically carries ADTS AAC. Fragmented MP4 needs the Audio
+// Specific Config extracted before the first fragment. The AAC bitstream
+// filter must not be used for Opus sources (e.g. WebM).
+func newAACRemuxer(ctx context.Context, input io.Reader, environment []string) *exec.Cmd {
+	cmd := newFragmentRemuxer(ctx, input, environment)
+	cmd.Args = append(cmd.Args[:len(cmd.Args)-1], "-bsf:a", "aac_adtstoasc", "pipe:1")
+	return cmd
+}
+
+func isTwitchSource(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "twitch.tv" || strings.HasSuffix(host, ".twitch.tv")
+}
+
+// Let yt-dlp's single FFmpeg process write the final container. For a short
+// nonzero cut, copying from the previous keyframe can include most of a
+// short clip. Limit precise video encoding to one thread and one minute.
+func directSectionCommand(cmd *ytdlp.Command, ctx context.Context, page string, section *mediaSection, audio bool) *exec.Cmd {
+	const video = " -movflags +frag_keyframe+empty_moov+default_base_moof -f mp4"
+	output := "-map 0:v:0 -map 0:a:0?" + video
+	preciseVideo := section.Start > 0 && section.End-section.Start <= 60
+	if audio {
+		cmd.ForceKeyframesAtCuts()
+		output = "-map 0:a:0 -vn -c:a libmp3lame -q:a 2 -threads:a 1 -f mp3"
+	} else if preciseVideo {
+		cmd.ForceKeyframesAtCuts()
+		output = "-map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -crf 20 -threads:v 1 -g 60 -c:a aac -threads:a 1" + video
+	}
+	const input = "ffmpeg_i:-rw_timeout 25000000 -threads 1 -filter_threads 1"
+	if siteOf(page) == "rutube" {
+		if audio || preciseVideo {
+			// Seeking straight into an HLS segment can skip to the next
+			// keyframe. Start up to 10 seconds earlier and trim on output.
+			lead := min(section.Start, 10.0)
+			window := mediaSection{Start: section.Start - lead, End: section.End}
+			cmd.UnsetDownloadSections().DownloadSections(sectionArgument(&window))
+			output += fmt.Sprintf(" -ss %.3f -t %.3f", lead, section.End-section.Start)
+		} else {
+			output += " -bsf:a aac_adtstoasc"
+		}
+	}
+	raw := cmd.BuildCommand(ctx, page)
+	raw.Args = append([]string{raw.Args[0],
+		"--downloader-args", input,
+		"--downloader-args", "ffmpeg_o:-loglevel warning " + output,
+	}, raw.Args[1:]...)
+	return raw
+}
+
 // streamSectionLive sends a fragment of any length straight to the client:
 // yt-dlp (FFmpeg section download) -> FFmpeg (MP3 or MP4 repackaging) ->
 // response. Memory use does not depend on the fragment length.
@@ -344,35 +437,148 @@ func (h *VideoHandler) streamSectionLive(ctx context.Context, videoURL, formatID
 	if section == nil {
 		return 0, errors.New("section is required")
 	}
+	if audioOnly && isTwitchVOD(videoURL) {
+		n, err := h.streamTwitchAudio(ctx, videoURL, section, destination)
+		if n != 0 || !errors.Is(err, errUnsupportedHLS) || ctx.Err() != nil {
+			return n, err
+		}
+	}
 	stage := newFragmentRemuxer
 	stageName := "MP4 repackaging"
 	if audioOnly {
 		stage = newAudioTranscoder
 		stageName = "MP3 transcoder"
 	}
-	raw := withSectionFFmpegArguments(newSectionStreamCommand(h.proxyURL, formatID, audioOnly, section).BuildCommand(ctx, videoURL))
-	return runStreamPipeline(ctx, raw, stage, stageName, destination)
+	return h.reliableStream(ctx, destination, func(child context.Context, out io.Writer, attempt int) (int64, error) {
+		if attempt == 0 && formatID == "" && directSite(videoURL) != "" {
+			if n, err, used := h.streamCachedMedia(child, videoURL, audioOnly, section, out); used {
+				return n, err
+			}
+		}
+		command := newSectionStreamCommand(h.proxyURL, formatID, audioOnly, section)
+		if site := siteOf(videoURL); site != "" {
+			socialOptions(command, site, formatID, audioOnly, section, attempt)
+			raw := directSectionCommand(command, child, videoURL, section, audioOnly)
+			return h.runPageStream(child, videoURL, attempt, raw, nil, "", out)
+		}
+		tiktok, vk := isTikTok(videoURL), validators.IsVK(videoURL)
+		if tiktok {
+			tikTokOptions(command, formatID, audioOnly, attempt)
+		} else if vk {
+			vkOptions(command, formatID, audioOnly, attempt)
+		}
+		// Avoid intermediate Matroska for AAC from VK HLS. The AAC
+		// configuration is sometimes only present in the ADTS packets.
+		if tiktok || (vk && (audioOnly || (section.Start > 0 && section.End-section.Start <= 60))) {
+			raw := directSectionCommand(command, child, h.tikTok.resolve(videoURL, time.Now()), section, audioOnly)
+			return runStreamPipeline(child, raw, nil, "", out)
+		}
+		raw := command.BuildCommand(child, videoURL)
+		if isTwitchSource(videoURL) || (attempt == 1 && !audioOnly) {
+			raw = withSectionFFmpegArguments(raw)
+			if !audioOnly {
+				stage = newAACRemuxer
+			}
+		} else {
+			raw = pipeArguments(raw)
+		}
+		return runStreamPipeline(child, raw, stage, stageName, out)
+	})
 }
 
 func (h *VideoHandler) streamDownloadedMedia(ctx context.Context, videoURL, formatID string, audioOnly bool, destination io.Writer) (int64, error) {
+	if audioOnly && isTwitchVOD(videoURL) {
+		n, err := h.streamTwitchAudio(ctx, videoURL, nil, destination)
+		if n != 0 || !errors.Is(err, errUnsupportedHLS) || ctx.Err() != nil {
+			return n, err
+		}
+	}
 	return h.streamDownloadedMediaWithReferer(ctx, videoURL, formatID, audioOnly, "", destination)
 }
 
 func (h *VideoHandler) streamDownloadedMediaWithReferer(ctx context.Context, videoURL, formatID string, audioOnly bool, referer string, destination io.Writer) (int64, error) {
-	var command *ytdlp.Command
-	if referer != "" {
-		// Pinterest media URLs are direct MP4/HLS resources. They may contain
-		// both audio and video, so select the combined source and transcode to
-		// MP3 below when audioOnly is requested.
-		command = newDownloader(h.proxyURL).Output("-").ConcurrentFragments(streamConcurrentFragments).Referer(referer).Format("best")
-	} else {
-		command = newDownloadCommand(h.proxyURL, formatID, audioOnly)
+	return h.streamFull(ctx, videoURL, formatID, audioOnly, referer, !audioOnly && siteOf(videoURL) == "rutube", destination)
+}
+
+// Matroska is a pipe-safe intermediate container including for M4A,
+// which would otherwise require a seekable output from yt-dlp's FFmpeg.
+func pipeArguments(cmd *exec.Cmd) *exec.Cmd {
+	cmd = withSectionFFmpegArguments(cmd)
+	cmd.Args = append([]string{cmd.Args[0], "--downloader-args", "ffmpeg_o:-loglevel warning -f matroska"}, cmd.Args[1:]...)
+	return cmd
+}
+
+func (h *VideoHandler) streamFull(ctx context.Context, videoURL, formatID string, audioOnly bool, referer string, mp4 bool, destination io.Writer) (int64, error) {
+	return h.reliableStream(ctx, destination, func(child context.Context, out io.Writer, attempt int) (int64, error) {
+		if (mp4 || audioOnly) && attempt == 0 && formatID == "" && directSite(videoURL) != "" {
+			if n, err, used := h.streamCachedMedia(child, videoURL, audioOnly, nil, out); used {
+				return n, err
+			}
+		}
+		command := newDownloadCommand(h.proxyURL, formatID, audioOnly)
+		if referer != "" {
+			command.Referer(referer).Format("best")
+		}
+		var stage streamStage
+		name := "MP3 transcoder"
+		if audioOnly {
+			stage = newAudioTranscoder
+		} else if mp4 {
+			stage = newFragmentRemuxer
+			name = "MP4 repackaging"
+		}
+		if isTikTok(videoURL) {
+			tikTokOptions(command, formatID, audioOnly, attempt)
+		} else {
+			if validators.IsVK(videoURL) {
+				vkOptions(command, formatID, audioOnly, attempt)
+			}
+			if site := siteOf(videoURL); site != "" {
+				socialOptions(command, site, formatID, audioOnly, nil, attempt)
+			}
+			if attempt > 0 && stage != nil {
+				// Let FFmpeg seek on the upstream URL if the MP4 index was at EOF.
+				command.Downloader("http:ffmpeg")
+			}
+		}
+		raw := command.BuildCommand(child, h.tikTok.resolve(videoURL, time.Now()))
+		if mp4 && (isTwitchSource(videoURL) || siteOf(videoURL) == "rutube" || (attempt == 1 && !isTikTok(videoURL))) {
+			stage = newAACRemuxer
+			raw = withSectionFFmpegArguments(raw)
+		} else if stage != nil {
+			raw = pipeArguments(raw)
+		}
+		return h.runPageStream(child, videoURL, attempt, raw, stage, name, out)
+	})
+}
+
+// The site and ZIP endpoint share the same streaming and retry behavior.
+func (h *VideoHandler) streamWebMedia(ctx context.Context, source, id string, audio bool, section *mediaSection, destination io.Writer) (int64, error) {
+	if !isPinterestURL(source) {
+		if section != nil {
+			if h.liveSection == nil {
+				return 0, errors.New("section streamer unavailable")
+			}
+			return h.liveSection(ctx, source, id, audio, section, destination)
+		}
+		if audio && h.streamer != nil {
+			return h.streamer(ctx, source, id, true, destination)
+		}
+		return h.streamFull(ctx, source, id, audio, "", !audio, destination)
 	}
-	var stage streamStage
-	if audioOnly {
-		stage = newAudioTranscoder
-	}
-	return runStreamPipeline(ctx, command.BuildCommand(ctx, videoURL), stage, "MP3 transcoder", destination)
+	// Resolve each attempt afresh. FFmpeg reads only validated CDN URLs
+	// through the proxy and can seek even on a tail-indexed MP4.
+	return h.reliableStream(ctx, destination, func(child context.Context, out io.Writer, _ int) (int64, error) {
+		media, referer, _, err := h.resolvePinterestMedia(child, source, id)
+		if err != nil {
+			return 0, err
+		}
+		if !validPinterestMediaURL(media) {
+			return 0, errors.New("invalid Pinterest media URL")
+		}
+		cmd := newPinterestFragmentCommand(child, h.proxyURL, media, referer, section, audio, "pipe:1")
+		return runStreamPipeline(child, cmd, nil, "", out)
+	})
 }
 
 // streamStage builds an optional FFmpeg process that reads the downloader
@@ -401,6 +607,7 @@ func runStreamPipeline(ctx context.Context, raw *exec.Cmd, stage streamStage, st
 		return 0, fmt.Errorf("create downloader output pipe: %w", err)
 	}
 
+	defer downloadOutput.Close()
 	downloaderStderr := &tailBuffer{limit: maxStderrBytes}
 	raw.Stderr = downloaderStderr
 
@@ -415,6 +622,7 @@ func runStreamPipeline(ctx context.Context, raw *exec.Cmd, stage streamStage, st
 		if pipeErr != nil {
 			return 0, fmt.Errorf("create %s output pipe: %w", stageName, pipeErr)
 		}
+		defer stageOutput.Close()
 		transcoderStderr = &tailBuffer{limit: maxStderrBytes}
 		command.Stderr = transcoderStderr
 		transcoder = command
@@ -430,6 +638,9 @@ func runStreamPipeline(ctx context.Context, raw *exec.Cmd, stage streamStage, st
 			_ = raw.Wait()
 			return 0, fmt.Errorf("start %s: %w", stageName, err)
 		}
+		// Child owns the read end now. Retaining it here can block yt-dlp
+		// forever on a full pipe if FFmpeg exits early.
+		_ = downloadOutput.Close()
 	}
 
 	processFinished := make(chan struct{})
@@ -452,6 +663,9 @@ func runStreamPipeline(ctx context.Context, raw *exec.Cmd, stage streamStage, st
 	var transcodeErr error
 	if transcoder != nil {
 		transcodeErr = transcoder.Wait()
+		if transcodeErr != nil {
+			killDownloaderProcess(raw)
+		}
 	}
 	waitErr := raw.Wait()
 	close(processFinished)
@@ -459,7 +673,11 @@ func runStreamPipeline(ctx context.Context, raw *exec.Cmd, stage streamStage, st
 	// The detail is attached to every failure, including cancellations: when
 	// the downloader had already failed before the client gave up, the real
 	// reason must not be hidden behind "context canceled".
-	detail := processFailureDetail("yt-dlp", waitErr, downloaderStderr)
+	program := "yt-dlp"
+	if raw.Path == "/usr/bin/ffmpeg" {
+		program = "ffmpeg"
+	}
+	detail := processFailureDetail(program, waitErr, downloaderStderr)
 	if transcoder != nil {
 		detail += processFailureDetail("ffmpeg", transcodeErr, transcoderStderr)
 	}
@@ -475,6 +693,9 @@ func runStreamPipeline(ctx context.Context, raw *exec.Cmd, stage streamStage, st
 	}
 	// The downloader is checked first: when it fails, the FFmpeg stage fails
 	// too, but only as a consequence of the cut-off input.
+	if (waitErr != nil || transcodeErr != nil) && strings.Contains(detail, "matches no streams") && strings.Contains(detail, "0:a:0") {
+		return written, fmt.Errorf("%w%s", errMissingAudio, detail)
+	}
 	if waitErr != nil {
 		return written, fmt.Errorf("downloader failed%s", detail)
 	}
@@ -518,6 +739,15 @@ func (h *VideoHandler) streamDownloadedSectionWithReferer(ctx context.Context, v
 		return h.streamPinterestSectionWithFFmpeg(ctx, videoURL, section, audioOnly, preview, referer, destination)
 	}
 
+	if preview && (isTikTok(videoURL) || validators.IsVK(videoURL) || siteOf(videoURL) != "") {
+		limited := &maxBytesWriter{writer: destination, limit: maxPreviewBytes}
+		n, err := h.streamSectionLive(ctx, videoURL, formatID, audioOnly, section, limited)
+		if limited.exceeded {
+			return n, errSectionSizeLimit
+		}
+		return n, err
+	}
+
 	select {
 	case sectionProcessingSlots <- struct{}{}:
 		defer func() { <-sectionProcessingSlots }()
@@ -533,7 +763,15 @@ func (h *VideoHandler) streamDownloadedSectionWithReferer(ctx context.Context, v
 
 	outputTemplate := filepath.Join(tmpDir, "fragment.%(ext)s")
 	command := newSectionDownloadCommand(h.proxyURL, formatID, audioOnly, section, preview, outputTemplate, referer)
-	raw := withSectionFFmpegArguments(command.BuildCommand(ctx, videoURL))
+	if isTikTok(videoURL) {
+		tikTokOptions(command, formatID, audioOnly, 0)
+	} else if validators.IsVK(videoURL) {
+		vkOptions(command, formatID, audioOnly, 0)
+	}
+	if site := siteOf(videoURL); site != "" {
+		socialOptions(command, site, formatID, audioOnly, section, 0)
+	}
+	raw := withSectionFFmpegArguments(command.BuildCommand(ctx, h.tikTok.resolve(videoURL, time.Now())))
 	raw.Dir = tmpDir
 	prepareDownloaderProcess(raw)
 	stderr := &tailBuffer{limit: maxStderrBytes}
@@ -593,15 +831,34 @@ func (h *VideoHandler) streamDownloadedSectionWithReferer(ctx context.Context, v
 const pinterestFFmpegUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 
 func newPinterestFragmentCommand(ctx context.Context, proxyURL, mediaURL, referer string, section *mediaSection, audioOnly bool, outputPath string) *exec.Cmd {
+	return newCDNCommand(ctx, proxyURL, mediaURL, referer, section, audioOnly, outputPath, false)
+}
+
+func newCDNCommand(ctx context.Context, proxyURL, mediaURL, referer string, section *mediaSection, audioOnly bool, outputPath string, precise bool) *exec.Cmd {
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-		"-protocol_whitelist", "http,https,tcp,tls,crypto,data,subfile",
+		"-protocol_whitelist", "http,https,httpproxy,tcp,tls,crypto,data,subfile",
 		"-http_proxy", proxyURL,
 		"-user_agent", pinterestFFmpegUserAgent,
 		"-referer", referer,
-		"-ss", fmt.Sprintf("%.3f", section.Start),
-		"-i", mediaURL,
-		"-t", fmt.Sprintf("%.3f", section.End-section.Start),
+		"-rw_timeout", "20000000", "-threads", "1",
+	}
+	if section != nil {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", section.Start))
+	}
+	if precise {
+		args = append(args, "-f", "mov")
+	}
+	args = append(args, "-i", mediaURL)
+	if section != nil {
+		args = append(args, "-t", fmt.Sprintf("%.3f", section.End-section.Start))
+	}
+	flags := "+faststart"
+	if outputPath == "pipe:1" {
+		flags = "+frag_keyframe+empty_moov+default_base_moof"
+		if !audioOnly && strings.Contains(strings.ToLower(mediaURL), ".m3u8") {
+			args = append(args, "-bsf:a", "aac_adtstoasc")
+		}
 	}
 	if audioOnly {
 		args = append(args,
@@ -609,10 +866,12 @@ func newPinterestFragmentCommand(ctx context.Context, proxyURL, mediaURL, refere
 			"-codec:a", "libmp3lame", "-q:a", "2",
 			"-f", "mp3", outputPath,
 		)
+	} else if precise && section != nil && section.Start > 0 && section.End-section.Start <= 60 {
+		args = append(args, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads:v", "1", "-g", "60", "-c:a", "aac", "-threads:a", "1", "-movflags", flags, "-f", "mp4", outputPath)
 	} else {
 		args = append(args,
 			"-map", "0:v:0", "-map", "0:a:0?",
-			"-codec", "copy", "-movflags", "+faststart", "-f", "mp4", outputPath,
+			"-codec", "copy", "-movflags", flags, "-f", "mp4", outputPath,
 		)
 	}
 	command := exec.CommandContext(ctx, "/usr/bin/ffmpeg", args...)
