@@ -105,6 +105,10 @@ func LookupPublicIPs(ctx context.Context, resolver Resolver, hostname string) ([
 		return nil, fmt.Errorf("IPv4 DNS lookup failed for %s: %w", hostname, err)
 	}
 
+	return publicAddresses(ips)
+}
+
+func publicAddresses(ips []netip.Addr) ([]netip.Addr, error) {
 	if len(ips) == 0 || len(ips) > maxDNSResults {
 		return nil, errors.New("hostname returned an invalid number of IP addresses")
 	}
