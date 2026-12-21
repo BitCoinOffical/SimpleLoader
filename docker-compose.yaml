@@ -1,5 +1,37 @@
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
+  metrics:
+    build: ./deploy/metrics
+    network_mode: none
+    user: "10001:10001"
+    read_only: true
+    init: true
+    restart: unless-stopped
+    logging: *bounded-logs
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 48m
+    cpus: 0.15
+    pids_limit: 16
+    volumes:
+      - error-data:/data
+      - error-events:/events
+    healthcheck:
+      test: ["CMD", "test", "-p", "/events/metrics.fifo"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   video-services:
+    environment:
+      SL_EVENT_PIPE: /events/metrics.fifo
+    volumes:
+      - error-events:/events:ro
     build:
       context: ./backend
       target: api
@@ -8,6 +40,7 @@ services:
     depends_on:
       egress-proxy:
         condition: service_healthy
+    logging: *bounded-logs
     init: true
     restart: unless-stopped
     healthcheck:
@@ -49,6 +82,7 @@ services:
     depends_on:
       video-services:
         condition: service_healthy
+    logging: *bounded-logs
     init: true
     restart: unless-stopped
     healthcheck:
@@ -84,6 +118,7 @@ services:
     depends_on:
       frontend:
         condition: service_healthy
+    logging: *bounded-logs
     init: true
     restart: unless-stopped
     healthcheck:
@@ -113,13 +148,21 @@ services:
         ipv4_address: 172.29.0.2
 
   egress-proxy:
+    volumes:
+      - error-events:/events:ro
+    depends_on:
+      metrics:
+        condition: service_started
     build:
       context: ./backend
       target: egress-proxy
     environment:
-      GODEBUG: netdns=go+2
+      GODEBUG: netdns=go
+      EGRESS_DNS_FALLBACK: ${EGRESS_DNS_FALLBACK:-1.1.1.1}
+      SL_EVENT_PIPE: /events/metrics.fifo
       # Set to "debug" to log every CONNECT and every closed tunnel.
       EGRESS_LOG_LEVEL: ${EGRESS_LOG_LEVEL:-info}
+    logging: *bounded-logs
     init: true
     restart: unless-stopped
     read_only: true
@@ -170,3 +213,7 @@ networks:
     ipam:
       config:
         - subnet: 172.29.0.0/24
+
+volumes:
+  error-data:
+  error-events:
