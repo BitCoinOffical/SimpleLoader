@@ -27,13 +27,13 @@ import (
 
 const (
 	infoTimeout             = 45 * time.Second
-	downloadTimeout         = 20 * time.Minute
+	downloadTimeout         = 140 * time.Minute
 	fragmentDownloadTimeout = 45 * time.Minute
 	// A streamed fragment has no length limit, so its time limit is the same
 	// as for a batch archive and stays below the HTTP server write timeout.
 	sectionStreamTimeout = 140 * time.Minute
 	previewTimeout       = 3 * time.Minute
-	maxDownloadBytes     = int64(1 << 30)
+	maxDownloadBytes     = int64(8 << 30)
 	maxPreviewBytes      = int64(24 << 20)
 	maxFormatsInReply    = 100
 	maxInfoBytes         = int64(4 << 20)
@@ -61,6 +61,9 @@ type mediaSection struct {
 }
 
 type VideoHandler struct {
+	shares          shareLinks
+	directMedia     directLinks
+	tikTok          tikTokLinks
 	logger          *zap.Logger
 	proxyURL        string
 	pinterest       *pinterestExtractor
@@ -71,6 +74,7 @@ type VideoHandler struct {
 
 func NewVideoHandler(logger *zap.Logger, proxyURL string) *VideoHandler {
 	handler := &VideoHandler{logger: logger, proxyURL: proxyURL, pinterest: newPinterestExtractor(proxyURL)}
+	handler.shares.client = newShareClient(proxyURL)
 	handler.streamer = handler.streamDownloadedMedia
 	handler.sectionStreamer = handler.streamDownloadedSection
 	handler.liveSection = handler.streamSectionLive
@@ -78,18 +82,21 @@ func NewVideoHandler(logger *zap.Logger, proxyURL string) *VideoHandler {
 }
 
 type rawFormatMetadata struct {
-	FormatID       string  `json:"format_id"`
-	Height         float64 `json:"height"`
-	Width          float64 `json:"width"`
-	FPS            float64 `json:"fps"`
-	Ext            string  `json:"ext"`
-	VCodec         string  `json:"vcodec"`
-	ACodec         string  `json:"acodec"`
-	FileSize       int64   `json:"filesize"`
-	FileSizeApprox int64   `json:"filesize_approx"`
-	TBR            float64 `json:"tbr"`
-	FormatNote     string  `json:"format_note"`
-	Resolution     string  `json:"resolution"`
+	Protocol       string          `json:"protocol"`
+	DRM            json.RawMessage `json:"has_drm"`
+	URL            string          `json:"url"`
+	FormatID       string          `json:"format_id"`
+	Height         float64         `json:"height"`
+	Width          float64         `json:"width"`
+	FPS            float64         `json:"fps"`
+	Ext            string          `json:"ext"`
+	VCodec         string          `json:"vcodec"`
+	ACodec         string          `json:"acodec"`
+	FileSize       int64           `json:"filesize"`
+	FileSizeApprox int64           `json:"filesize_approx"`
+	TBR            float64         `json:"tbr"`
+	FormatNote     string          `json:"format_note"`
+	Resolution     string          `json:"resolution"`
 }
 
 func enrichVideoFormats(video *models.Video, rawFormats []rawFormatMetadata) {
@@ -151,10 +158,11 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), infoTimeout)
+	ctx, cancel := context.WithTimeout(clientContext(c), infoTimeout)
 	defer cancel()
 
-	if !h.validateSourceURL(c, videoURL) {
+	videoURL, ok = h.normalizeSourceURL(c, videoURL)
+	if !ok {
 		return
 	}
 
@@ -169,41 +177,76 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		return
 	}
 
-	cmd := newDownloader(h.proxyURL).DumpJSON().BuildCommand(ctx, videoURL)
-	prepareDownloaderProcess(cmd)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		h.logger.Error("Failed to create metadata output pipe")
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Ой, что-то сломалось. Не удалось получить информацию о видео. Попробуйте позже."})
-		return
+	lookup := newDownloader(h.proxyURL).DumpJSON()
+	vk, tiktok := validators.IsVK(videoURL), isTikTok(videoURL)
+	if tiktok || vk || siteOf(videoURL) != "" {
+		lookup.SocketTimeout(25)
 	}
-
-	stderr := &cappedBuffer{limit: maxStderrBytes}
-	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		h.logger.Warn("Metadata process failed to start")
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Ой, что-то сломалось. Не удалось получить информацию о видео. Попробуйте позже."})
-		return
-	}
-
-	processFinished := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			killDownloaderProcess(cmd)
-		case <-processFinished:
+	var output []byte
+	for attempt := 0; ; attempt++ {
+		var exceeded bool
+		var readErr error
+		cmd := lookup.BuildCommand(ctx, h.tikTok.resolve(videoURL, time.Now()))
+		prepareDownloaderProcess(cmd)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			h.logger.Error("Failed to create metadata output pipe")
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Ой, что-то сломалось. Не удалось получить информацию о видео. Попробуйте позже."})
+			return
 		}
-	}()
 
-	output, exceeded, readErr := readCapped(stdout, maxInfoBytes)
-	if exceeded || readErr != nil || ctx.Err() != nil {
-		killDownloaderProcess(cmd)
-	}
-	waitErr := cmd.Wait()
-	close(processFinished)
-	if exceeded || readErr != nil || waitErr != nil || ctx.Err() != nil {
+		stderr := &cappedBuffer{limit: maxStderrBytes}
+		cmd.Stderr = stderr
+		if err := cmd.Start(); err != nil {
+			h.logger.Warn("Metadata process failed to start")
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Ой, что-то сломалось. Не удалось получить информацию о видео. Попробуйте позже."})
+			return
+		}
+
+		processFinished := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				killDownloaderProcess(cmd)
+			case <-processFinished:
+			}
+		}()
+
+		output, exceeded, readErr = readCapped(stdout, maxInfoBytes)
+		if exceeded || readErr != nil || ctx.Err() != nil {
+			killDownloaderProcess(cmd)
+		}
+		waitErr := cmd.Wait()
+		close(processFinished)
+		if !exceeded && readErr == nil && waitErr == nil && ctx.Err() == nil {
+			break
+		}
+		if siteOf(videoURL) == "rutube" && waitErr != nil && ctx.Err() == nil && strings.Contains(strings.ToLower(stderr.String()), "http error 404") {
+			c.Set("event_reason", "upstream")
+			c.JSON(http.StatusNotFound, gin.H{"code": "rutube_unavailable", "error": "RUTUBE не предоставил видео. Запись могла быть удалена или недоступна в регионе сервера."})
+			return
+		}
+		if siteOf(videoURL) == "rutube" && waitErr != nil && ctx.Err() == nil && rutubeDenied(stderr.String()) {
+			c.Set("event_reason", "denied")
+			c.JSON(http.StatusForbidden, gin.H{"code": "rutube_access_denied", "error": "RUTUBE не предоставил доступ к ролику. Проверь, открывается ли он без входа, или попробуй позже."})
+			return
+		}
+		if vk && waitErr != nil && ctx.Err() == nil && vkAccessDenied(stderr.String()) {
+			c.Set("event_reason", "denied")
+			h.logger.Warn("VK metadata request denied", zap.String("cause", "vk_access_denied"))
+			c.JSON(http.StatusBadGateway, gin.H{"code": "vk_access_denied", "error": vkAccessMessage})
+			return
+		}
+		if ctx.Value(clientAttemptKey{}) == nil && attempt == 0 && waitErr != nil && !exceeded && readErr == nil && ctx.Err() == nil && (vk || tiktok) && metadataNetworkFailure(stderr.String()) {
+			h.logger.Warn("Retrying metadata within the original deadline", zap.Bool("vk", vk), zap.Bool("tiktok", tiktok))
+			continue
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			c.Set("event_reason", "timeout")
+		}
 		fields := []zap.Field{
 			zap.Bool("size_limit_exceeded", exceeded),
+			zap.Bool("tiktok", tiktok), zap.Bool("vk", vk),
 			zap.Bool("read_failed", readErr != nil),
 			zap.Bool("process_failed", waitErr != nil),
 			zap.Int("stderr_bytes", stderr.Len()),
@@ -240,10 +283,21 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 
 	video := videoFromInfo(&info)
 	var metadata struct {
-		Formats []rawFormatMetadata `json:"formats"`
+		ID         string              `json:"id"`
+		WebpageURL string              `json:"webpage_url"`
+		Formats    []rawFormatMetadata `json:"formats"`
 	}
 	if err := json.Unmarshal(output, &metadata); err == nil {
 		enrichVideoFormats(&video, metadata.Formats)
+		if siteOf(videoURL) == "instagram" && (video.Duration == nil || *video.Duration <= 0) {
+			if d := h.reelDuration(ctx, metadata.Formats); d > 0 {
+				video.Duration = &d
+			}
+		}
+		if video.Duration != nil && (video.IsLive == nil || !*video.IsLive) {
+			h.directMedia.remember(videoURL, metadata.Formats, *video.Duration)
+		}
+		h.tikTok.remember(videoURL, metadata.WebpageURL, metadata.ID, time.Now())
 	}
 	c.JSON(http.StatusOK, video)
 }
@@ -326,14 +380,15 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Некорректный способ передачи файла."})
 		return
 	}
-	if !h.validateSourceURL(c, videoURL) {
+	videoURL, ok = h.normalizeSourceURL(c, videoURL)
+	if !ok {
 		return
 	}
 
 	// Short fragments are assembled first (regular file, known size); long
 	// ones, and any fragment the client asks to stream, go straight from the
 	// downloader to the response.
-	streamSection := section != nil && h.liveSection != nil && !isPinterestURL(videoURL) &&
+	streamSection := section != nil && h.liveSection != nil &&
 		(delivery == "stream" || !sectionFitsScratch(section, audioOnly))
 
 	timeout := downloadTimeout
@@ -343,17 +398,22 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 		timeout = fragmentDownloadTimeout
 	}
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	ctx, cancel := context.WithTimeout(clientContext(c), timeout)
 	defer cancel()
 
-	mediaURL, referer, isPinterestMedia, resolveErr := h.resolvePinterestMedia(ctx, videoURL, formatID)
-	if resolveErr != nil {
-		h.logger.Warn("Pinterest media resolution failed", zap.Error(resolveErr))
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить публичный видеофайл Pinterest. Проверь ссылку или повтори попытку позже."})
-		return
-	}
-	if !isPinterestMedia {
-		mediaURL = videoURL
+	streamMode := streamSection || (section == nil && delivery == "stream")
+	var mediaURL, referer string
+	var isPinterestMedia bool
+	if !streamMode {
+		var resolveErr error
+		mediaURL, referer, isPinterestMedia, resolveErr = h.resolvePinterestMedia(ctx, videoURL, formatID)
+		if resolveErr != nil {
+			h.logger.Warn("Pinterest media resolution failed", zap.Error(resolveErr))
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить публичный видеофайл Pinterest. Проверь ссылку или повтори попытку позже."})
+			return
+		}
+	} else if !audioOnly {
+		ext = "mp4"
 	}
 
 	if audioOnly {
@@ -378,14 +438,12 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 
 	var written int64
 	var err error
-	if streamSection && !isPinterestMedia {
+	if streamMode {
 		if !audioOnly {
-			// The streamed fragment is repackaged as fragmented MP4.
 			c.Header("Content-Type", "video/mp4")
-			c.Header("Content-Disposition", `attachment; filename="simpleloader-fragment.mp4"`)
 		}
-		written, err = h.liveSection(ctx, videoURL, formatID, audioOnly, section, c.Writer)
-		h.finishStream(c, ctx, "Fragment stream did not complete successfully", err, written, started)
+		written, err = h.streamWebMedia(ctx, videoURL, formatID, audioOnly, section, c.Writer)
+		h.finishStream(c, ctx, "Media stream did not complete successfully", err, written, started)
 		return
 	}
 	if section != nil {
@@ -453,27 +511,31 @@ func (h *VideoHandler) finishStream(c *gin.Context, ctx context.Context, message
 	if h.logger != nil {
 		h.logger.Warn(message, streamFailureFields(c, ctx, err, written, started)...)
 	}
+	if errors.Is(err, errNoProgress) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		c.Set("event_reason", "timeout")
+	}
 	if !c.Writer.Written() {
 		c.Writer.Header().Del("Content-Disposition")
 		c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if validators.IsVK(c.Query("url")) && vkAccessDenied(err.Error()) {
+			c.JSON(http.StatusForbidden, gin.H{"error": vkAccessMessage, "code": "vk_access_denied"})
+			return
+		}
+		if errors.Is(err, errMissingAudio) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Источник не вернул звуковую дорожку."})
+			return
+		}
 		c.JSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить медиапоток. Попробуй повторить загрузку позже."})
 		return
 	}
 	abortResponse(c)
 }
 
-// abortResponse closes the client connection of a response that has already
-// been started. Response writers without connection access (tests, HTTP/2)
-// are left alone.
+// net/http suppresses the final chunk (HTTP/1) or resets the stream
+// (HTTP/2). Gin 1.12 refuses Hijack after a body write.
 func abortResponse(c *gin.Context) {
-	defer func() { _ = recover() }()
-	hijacker, ok := c.Writer.(http.Hijacker)
-	if !ok {
-		return
-	}
-	if connection, _, err := hijacker.Hijack(); err == nil {
-		_ = connection.Close()
-	}
+	c.Abort()
+	panic(http.ErrAbortHandler)
 }
 
 // sectionFitsScratch reports whether a fragment is short enough to be
@@ -552,7 +614,8 @@ func (h *VideoHandler) PreviewFragment(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Некорректный режим предпросмотра."})
 		return
 	}
-	if !h.validateSourceURL(c, videoURL) {
+	videoURL, ok = h.normalizeSourceURL(c, videoURL)
+	if !ok {
 		return
 	}
 	if h.sectionStreamer == nil && !isPinterestURL(videoURL) {
@@ -564,7 +627,7 @@ func (h *VideoHandler) PreviewFragment(c *gin.Context) {
 	if previewSection.End-previewSection.Start > previewDuration {
 		previewSection.End = previewSection.Start + previewDuration
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), previewTimeout)
+	ctx, cancel := context.WithTimeout(clientContext(c), previewTimeout)
 	defer cancel()
 
 	mediaURL, referer, isPinterestMedia, resolveErr := h.resolvePinterestMedia(ctx, videoURL, "")
@@ -665,13 +728,23 @@ func formatSectionTimestamp(seconds float64) string {
 	return fmt.Sprintf("%02d:%02d:%06.3f", hours, minutes, remaining)
 }
 
-func (h *VideoHandler) validateSourceURL(c *gin.Context, videoURL string) bool {
-	if _, err := validators.ParseAllowedURL(videoURL); err != nil {
-		h.logger.Warn("Rejected source URL")
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Эта ссылка не поддерживается или указана неверно."})
-		return false
+func (h *VideoHandler) normalizeSourceURL(c *gin.Context, videoURL string) (string, bool) {
+	source, err := validators.NormalizeSourceURL(videoURL)
+	if err != nil {
+		message := "Эта ссылка не поддерживается или указана неверно."
+		if errors.Is(err, validators.ErrRecording) {
+			message = "Скопируй ссылку на отдельную запись, клип или видеопин."
+		}
+		if errors.Is(err, validators.ErrRutubeLink) {
+			message = "Открой публичное видео или Shorts на RUTUBE и скопируй ссылку через «Поделиться»."
+		}
+		if errors.Is(err, validators.ErrVKClipLink) {
+			message = "Открой конкретный клип в VK и скопируй ссылку через «Поделиться»."
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": message})
+		return "", false
 	}
-	return true
+	return h.resolveShare(c, source)
 }
 
 func parseDownloadMode(value string) (bool, bool) {
@@ -728,7 +801,7 @@ func newAudioTranscoder(ctx context.Context, input io.Reader, environment []stri
 		"/usr/bin/ffmpeg",
 		"-hide_banner",
 		"-loglevel", "error",
-		"-i", "pipe:0",
+		"-threads", "1", "-i", "pipe:0",
 		"-map", "0:a:0",
 		"-vn",
 		"-codec:a", "libmp3lame",
@@ -751,6 +824,11 @@ func newDownloader(proxyURL string) *ytdlp.Command {
 		NoExecBeforeDownload().
 		Proxy(proxyURL).
 		SocketTimeout(15).
+		AbortOnUnavailableFragments().
+		Retries("0").
+		ExtractorRetries("0").
+		FragmentRetries("2").
+		RetrySleep("fragment:exp=1:4").
 		NoPlaylist().
 		Downloader("m3u8:native").
 		NoPart().
@@ -939,4 +1017,23 @@ func (w *maxBytesWriter) Write(value []byte) (int, error) {
 		return n, io.ErrShortWrite
 	}
 	return n, nil
+}
+
+func metadataNetworkFailure(message string) bool {
+	msg := strings.ToLower(message)
+	return strings.Contains(msg, "timed out") || strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "temporary failure in name resolution") ||
+		strings.Contains(msg, "http error 502") || strings.Contains(msg, "http error 503") || strings.Contains(msg, "http error 504")
+}
+
+// The site owns the initial attempt and two retries. API clients without try keep the
+// existing single retry. Never multiply both retry loops.
+type clientAttemptKey struct{}
+
+func clientContext(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if value := c.Query("try"); len(value) == 1 && value[0] >= '0' && value[0] <= '2' {
+		return context.WithValue(ctx, clientAttemptKey{}, int(value[0]-'0'))
+	}
+	return ctx
 }
