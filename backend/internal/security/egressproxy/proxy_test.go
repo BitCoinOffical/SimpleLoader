@@ -65,12 +65,43 @@ func TestIsAllowedEgressHost(t *testing.T) {
 		{host: "www.youtube.com", want: true},
 		{host: "rr1.googlevideo.com", want: true},
 		{host: "cdninstagram.com", want: true},
+		{host: "v45.tiktokcdn-eu.com", want: true},
+		{host: "v16.tiktokcdn-eu.com", want: true},
+		{host: "tiktokcdn-eu.com.other.invalid", want: false},
+		{host: "nottiktokcdn-eu.com", want: false},
+		{host: "vkvd524.okcdn.ru", want: true},
+		{host: "vkvd640.okcdn.ru", want: true},
+		{host: "vd560.okcdn.ru", want: true},
+		{host: "okcdn.ru.invalid", want: false},
+		{host: "notokcdn.ru", want: false},
+		{host: "www.instagram.com", want: true},
+		{host: "ok.ru", want: false},
+		{host: "m.odnoklassniki.ru", want: false},
+		{host: "mycdn.me", want: false},
+		{host: "r2be.ru", want: true},
+		{host: "r2be.ru.invalid", want: false},
+		{host: "other.r2be.ru", want: false},
+		{host: "rutube.ru", want: true},
+		{host: "bl.rutube.ru", want: true},
+		{host: "river-1.rutube.ru", want: true},
+		{host: "river-3-354.rtbcdn.ru", want: true},
+		{host: "rutube.ru.invalid", want: false},
+		{host: "notrtbcdn.ru", want: false},
+		{host: "vk.ru", want: true},
+		{host: "m.vk.ru", want: true},
+		{host: "vk.com", want: true},
+		{host: "vkvideo.ru", want: true},
+		{host: "vk6-8.vkuser.net", want: true},
+		{host: "vk.ru.invalid", want: false},
+		{host: "notvk.ru", want: false},
 		{host: "pin.it", want: true},
 		{host: "www.pinterest.com", want: true},
 		{host: "pinterest.ru", want: true},
 		{host: "www.pinterest.ru", want: true},
 		{host: "v.pinimg.com", want: true},
 		{host: "dgeft87wbj63p.cloudfront.net", want: true},
+		{host: "d2nvs31859zcd8.cloudfront.net", want: true},
+		{host: "sub.d2nvs31859zcd8.cloudfront.net", want: false},
 		{host: "youtube.com.attacker.invalid", want: false},
 		{host: "notyoutube.com", want: false},
 		{host: "attacker.invalid", want: false},
@@ -486,5 +517,13 @@ func TestTunnelPreservesResponseAfterClientHalfClose(t *testing.T) {
 	case <-tunnelDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("tunnel did not close after both directions completed")
+	}
+}
+
+func TestShareEgressHosts(t *testing.T) {
+	for _, h := range []string{"vk.cc", "api.vkplay.live"} {
+		if !IsAllowedEgressHost(h) || IsAllowedEgressHost("evil."+h) || IsAllowedEgressHost(h+".invalid") {
+			t.Error(h)
+		}
 	}
 }

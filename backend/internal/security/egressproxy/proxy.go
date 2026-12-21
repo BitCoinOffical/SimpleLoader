@@ -12,14 +12,19 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BitCoinOffical/SimpleLoader/internal/metrics"
 	"github.com/BitCoinOffical/SimpleLoader/internal/security/network"
 	"go.uber.org/zap"
 )
 
-// Twitch VOD manifests can reference this observed CloudFront distribution.
+// Shorteners, the VK recordings API and Twitch VOD distributions are exact hosts.
 // Keep it exact: allowing *.cloudfront.net would grant egress to unrelated tenants.
 var exactAllowedHosts = []string{
+	"r2be.ru",
+	"vk.cc",
+	"api.vkplay.live",
 	"dgeft87wbj63p.cloudfront.net",
+	"d2nvs31859zcd8.cloudfront.net",
 }
 
 var allowedDomains = []string{
@@ -37,6 +42,7 @@ var allowedDomains = []string{
 	"tiktokcdn.com",
 	"tiktokv.com",
 	"tiktokcdn-us.com",
+	"tiktokcdn-eu.com",
 	"byteoversea.com",
 	"ibytedtos.com",
 	"ipstatp.com",
@@ -49,7 +55,11 @@ var allowedDomains = []string{
 	"instagram.com",
 	"cdninstagram.com",
 	"fbcdn.net",
+	"okcdn.ru", // VK Video and Clips still serve media here.
+	"rutube.ru",
+	"rtbcdn.ru",
 	"vk.com",
+	"vk.ru",
 	"vkuseraudio.net",
 	"userapi.com",
 	"vkuser.net",
@@ -205,6 +215,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !IsAllowedEgressHost(host) {
+		metrics.Send(host, "proxy", "domain", 403, 0)
 		logger.Warn("egress CONNECT rejected", zap.String("stage", "domain_allowlist"), zap.String("host", host))
 		http.Error(w, "destination is not allowed", http.StatusForbidden)
 		return
@@ -231,6 +242,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ips, err := network.LookupPublicIPs(lookupCtx, p.resolver, host)
 	if err != nil {
 		cancel()
+		metrics.Send(host, "proxy", "dns", 403, 0)
 		logger.Warn("egress CONNECT rejected", zap.String("stage", "public_dns_validation"), zap.String("host", host), zap.Error(err))
 		http.Error(w, "destination is not publicly reachable", http.StatusForbidden)
 		return
@@ -249,6 +261,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cancel()
 
 	if err != nil || upstream == nil {
+		if cache, ok := p.resolver.(interface{ Forget(string) }); ok && r.Context().Err() == nil {
+			cache.Forget(host)
+		}
+		metrics.Send(host, "proxy", "connect", 502, 0)
 		logger.Warn("egress CONNECT failed", zap.String("stage", "upstream_dial"), zap.String("host", host), zap.Error(err))
 		http.Error(w, "destination connection failed", http.StatusBadGateway)
 		return
