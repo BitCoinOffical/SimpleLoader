@@ -471,7 +471,7 @@ func TestNewSectionDownloadCommandUsesValidatedSectionWithoutForcedReencoding(t 
 	if hasArgument(command.Args, "--force-keyframes-at-cuts") {
 		t.Fatalf("section downloads must not force keyframes because that triggers slow re-encoding: %v", command.Args)
 	}
-	if !hasArgumentValue(command.Args, "--match-filters", "is_live!=true&duration>=42.750") {
+	if !hasArgumentValue(command.Args, "--match-filters", "!is_live&duration>=42.750") {
 		t.Fatalf("recorded-video and duration filters missing: %v", command.Args)
 	}
 	if !hasArgumentValue(command.Args, "--output", "/tmp/fragment.%(ext)s") {
