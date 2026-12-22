@@ -542,7 +542,21 @@ func (h *VideoHandler) streamFull(ctx context.Context, videoURL, formatID string
 			}
 		}
 		raw := command.BuildCommand(child, h.tikTok.resolve(videoURL, time.Now()))
-		if mp4 && (isTwitchSource(videoURL) || siteOf(videoURL) == "rutube" || (attempt == 1 && !isTikTok(videoURL))) {
+		if mp4 && !audioOnly && useSession(videoURL) {
+			stage = func(ctx context.Context, input io.Reader, env []string) *exec.Cmd {
+				cmd := newFragmentRemuxer(ctx, input, env)
+				for i, arg := range cmd.Args {
+					if arg == "-codec" {
+						rest := cmd.Args[i+2:]
+						cmd.Args = append(cmd.Args[:i:i], "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-threads:a", "1")
+						cmd.Args = append(cmd.Args, rest...)
+						break
+					}
+				}
+				return cmd
+			}
+			raw = pipeArguments(raw)
+		} else if mp4 && (isTwitchSource(videoURL) || siteOf(videoURL) == "rutube" || (attempt == 1 && !isTikTok(videoURL))) {
 			stage = newAACRemuxer
 			raw = withSectionFFmpegArguments(raw)
 		} else if stage != nil {
