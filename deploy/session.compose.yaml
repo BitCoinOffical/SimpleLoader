@@ -1,0 +1,11 @@
+services:
+  video-services:
+    environment:
+      SL_YOUTUBE_SESSION: "1"
+    volumes:
+      - type: bind
+        source: /etc/simpleloader/youtube.txt
+        target: /run/secrets/youtube.txt
+        read_only: true
+        bind:
+          create_host_path: false

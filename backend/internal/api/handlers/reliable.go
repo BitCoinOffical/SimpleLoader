@@ -67,7 +67,7 @@ func (h *VideoHandler) retryStartup(ctx context.Context, dst io.Writer, attempt 
 			timer.Stop()
 			return output.written, err
 		}
-		if managed || output.committed || i > 0 || ctx.Err() != nil || errors.Is(err, exec.ErrNotFound) || errors.Is(err, errMissingAudio) || errors.Is(err, errUnsupportedHLS) {
+		if sessionDenied(err.Error()) || managed || output.committed || i > 0 || ctx.Err() != nil || errors.Is(err, exec.ErrNotFound) || errors.Is(err, errMissingAudio) || errors.Is(err, errUnsupportedHLS) {
 			return output.written, err
 		}
 		if h.logger != nil {

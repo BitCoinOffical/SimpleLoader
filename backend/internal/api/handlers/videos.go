@@ -221,6 +221,10 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		if !exceeded && readErr == nil && waitErr == nil && ctx.Err() == nil {
 			break
 		}
+		if waitErr != nil && sessionDenied(stderr.String()) {
+			sessionError(c)
+			return
+		}
 		if siteOf(videoURL) == "rutube" && waitErr != nil && ctx.Err() == nil && strings.Contains(strings.ToLower(stderr.String()), "http error 404") {
 			c.Set("event_reason", "upstream")
 			c.JSON(http.StatusNotFound, gin.H{"code": "rutube_unavailable", "error": "RUTUBE не предоставил видео. Запись могла быть удалена или недоступна в регионе сервера."})
@@ -462,6 +466,10 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 			}
 			c.Writer.Header().Del("Content-Disposition")
 			c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+			if sessionDenied(err.Error()) {
+				sessionError(c)
+				return
+			}
 			if errors.Is(err, errSectionSizeLimit) {
 				// The site retries such a request with delivery=stream.
 				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"code": "fragment_needs_stream", "error": "Фрагмент слишком большой для предварительной сборки на сервере. Его можно скачать потоком."})
@@ -517,6 +525,10 @@ func (h *VideoHandler) finishStream(c *gin.Context, ctx context.Context, message
 	if !c.Writer.Written() {
 		c.Writer.Header().Del("Content-Disposition")
 		c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if sessionDenied(err.Error()) {
+			sessionError(c)
+			return
+		}
 		if validators.IsVK(c.Query("url")) && vkAccessDenied(err.Error()) {
 			c.JSON(http.StatusForbidden, gin.H{"error": vkAccessMessage, "code": "vk_access_denied"})
 			return
@@ -658,6 +670,10 @@ func (h *VideoHandler) PreviewFragment(c *gin.Context) {
 				fields = append(fields, zap.Error(err))
 			}
 			h.logger.Warn("Fragment preview did not complete", fields...)
+		}
+		if err != nil && sessionDenied(err.Error()) {
+			sessionError(c)
+			return
 		}
 		if errors.Is(err, errSectionSizeLimit) {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Предпросмотр слишком большой. Попробуй более короткий фрагмент."})

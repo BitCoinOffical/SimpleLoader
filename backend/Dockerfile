@@ -16,13 +16,14 @@ FROM python:3.11-slim-bookworm AS api
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates ffmpeg && \
     rm -rf /var/lib/apt/lists/* && \
-    python -m pip install --break-system-packages --no-cache-dir "yt-dlp[default]==2026.11.23" && \
+    python -m pip install --break-system-packages --no-cache-dir "yt-dlp[default,curl-cffi]==2026.11.23" && \
     python -m pip check && \
     groupadd --system --gid 10001 app && \
     useradd --system --uid 10001 --gid 10001 --home-dir /home/app --create-home app && \
     mkdir -p /app /tmp/yt-dlp-cache && \
     chown -R 10001:10001 /app /home/app /tmp/yt-dlp-cache
 
+COPY youtube_session.py /app/youtube_session.py
 COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=builder /out/video-main /app/video-main
 

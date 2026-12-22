@@ -11,3 +11,7 @@
 # Logs
 *.log
 /logs/
+
+# Local sessions must never be committed
+*cookies*.txt
+youtube.txt

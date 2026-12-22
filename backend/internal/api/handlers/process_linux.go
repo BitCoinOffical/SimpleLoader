@@ -9,6 +9,7 @@ func prepareDownloaderProcess(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
+	sessionCommand(cmd)
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		return

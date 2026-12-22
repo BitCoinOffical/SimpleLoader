@@ -772,6 +772,9 @@ func (h *VideoHandler) streamDownloadedSectionWithReferer(ctx context.Context, v
 		socialOptions(command, site, formatID, audioOnly, section, 0)
 	}
 	raw := withSectionFFmpegArguments(command.BuildCommand(ctx, h.tikTok.resolve(videoURL, time.Now())))
+	if preview && !audioOnly && useSession(videoURL) {
+		raw.Args = append([]string{raw.Args[0], "--downloader-args", "ffmpeg_o:-movflags +faststart"}, raw.Args[1:]...)
+	}
 	raw.Dir = tmpDir
 	prepareDownloaderProcess(raw)
 	stderr := &tailBuffer{limit: maxStderrBytes}

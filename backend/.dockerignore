@@ -1,0 +1,5 @@
+*cookies*.txt
+**/*cookies*.txt
+youtube.txt
+**/youtube.txt
+.env*
