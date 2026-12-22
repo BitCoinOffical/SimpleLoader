@@ -51,6 +51,21 @@ def cookie_file(path):
 
 
 class PublicVideo(yt_dlp.YoutubeDL):
+    def sanitize_info(self, info_dict, remove_private_keys=False):
+        # Only trim --dump-json output. Never change the actual media selection.
+        if self.params.get('forcejson') and info_dict.get('extractor_key') == 'Youtube':
+            fields = ('id', 'title', 'thumbnail', 'duration', 'is_live', 'fps', 'filesize')
+            fmt_fields = ('format_id', 'height', 'width', 'fps', 'ext', 'vcodec',
+                          'acodec', 'filesize', 'filesize_approx', 'tbr', 'format_note',
+                          'resolution', 'protocol', 'has_drm')
+            compact = {k: info_dict[k] for k in fields if k in info_dict}
+            compact['formats'] = [
+                {k: fmt[k] for k in fmt_fields if k in fmt}
+                for fmt in info_dict.get('formats') or () if isinstance(fmt, dict)
+            ]
+            info_dict = compact
+        return super().sanitize_info(info_dict, remove_private_keys)
+
     def process_ie_result(self, ie_result, download=True, extra_info=None):
         if (ie_result.get('_type', 'video') != 'video' or ie_result.get('id') != self.expected
                 or ie_result.get('extractor_key') != 'Youtube'
