@@ -202,10 +202,6 @@
     const audioOption = createElement('option', '', 'MP3');
     audioOption.value = 'audio';
     modeSelect.append(videoOption, audioOption);
-    const modes = createElement('div', 'mode-pills');
-    modes.setAttribute('role', 'group');
-    modes.setAttribute('aria-label', 'Формат загрузки');
-    row.modes = modes;
 
     const fragmentButton = createElement('button', 'row-fragment-button', 'Выбрать фрагмент');
     fragmentButton.type = 'button';
@@ -222,7 +218,7 @@
     row.retryBadge.hidden = true;
     row.retryBadge.innerHTML = '<svg width="23" height="22" viewBox="0 0 24 22"><path d="M10 2Q12 -1 14 2L23 18Q24 21 21 21H3Q0 21 1 18Z" fill="#ff9e32" stroke="#351c08"/><path d="M12 7v6" stroke="#2b1503" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="17" r="1.4" fill="#2b1503"/></svg>';
     downloadWrap.append(downloadButton, row.retryBadge);
-    actions.append(removeButton, modeSelect, modes, fragmentButton, downloadWrap);
+    actions.append(removeButton, modeSelect, fragmentButton, downloadWrap);
     main.append(number, inputWrap, actions);
 
     const details = createElement('div', 'row-details');
@@ -249,8 +245,6 @@
     const qualityButton = createElement('button', 'quality-trigger');
     qualityButton.type = 'button';
     qualityButton.setAttribute('aria-haspopup', 'dialog');
-    qualityButton.setAttribute('aria-label', 'Выбрать качество видео');
-    qualityButton.setAttribute('aria-description', 'Откроется список форматов');
     qualityButton.onclick = () => showQuality(row);
     row.qualityButton = qualityButton;
     qualityWrap.append(qualityLabel, qualitySelect, qualityButton);
@@ -446,25 +440,6 @@
     for (const row of rows) {
       const hasValue = Boolean(row.input.value.trim());
       row.modeSelect.disabled = row.qualitySelect.disabled = row.qualityButton.disabled = row.fragmentButton.disabled = Boolean(row.pendingDownload);
-      const options = Array.from(row.modeSelect.options);
-      const signature = options.map(o => o.value).join('|');
-      if (row.modes.dataset.options !== signature) {
-        row.modes.dataset.options = signature;
-        row.modes.replaceChildren(...options.map(option => {
-          const button = createElement('button', '', option.textContent);
-          button.type = 'button';
-          button.value = option.value;
-          button.onclick = () => {
-            row.modeSelect.value = option.value;
-            row.modeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-          };
-          return button;
-        }));
-      }
-      for (const button of row.modes.children) {
-        button.disabled = row.modeSelect.disabled || button.value === 'unavailable';
-        button.setAttribute('aria-pressed', String(row.mode === button.value));
-      }
       row.gallery.hidden = row.mode !== 'photos';
       for (const button of row.gallery.querySelectorAll('button')) button.disabled = Boolean(row.pendingDownload);
       row.downloadButton.disabled = needsChoice(row) || !hasValue || row.infoStatus === 'loading' || Boolean(row.pendingDownload);
@@ -590,19 +565,9 @@
       };
       list.append(button);
     }
-    list.addEventListener('keydown', event => {
-      const current = Array.from(list.children).indexOf(event.target);
-      const last = list.children.length - 1;
-      const next = { ArrowUp: current - 1, ArrowDown: current + 1, Home: 0, End: last };
-      if (!Object.hasOwn(next, event.key)) return;
-      event.preventDefault();
-      list.children[Math.max(0, Math.min(last, next[event.key]))].focus();
-    });
     sheet.append(header, list);
     sheet.addEventListener('click', event => {
-      if (event.target !== sheet) return;
-      const r = sheet.getBoundingClientRect();
-      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) sheet.close();
+      if (event.target === sheet && event.clientY < sheet.getBoundingClientRect().top) sheet.close();
     });
     sheet.addEventListener('close', () => sheet.remove(), { once: true });
     document.body.append(sheet);
@@ -664,7 +629,10 @@
       option.dataset.res = res;
       option.dataset.size = size > 0 ? (format.filesize ? '' : '≈ ') + formatFileSize(size) : '';
       option.dataset.summary = [res, option.dataset.ext.toUpperCase(), compactCodec(format.vcodec), fps].filter(Boolean).join(' · ');
-      option.dataset.note = [compactCodec(format.vcodec), fps,
+      option.dataset.note = [
+        format.width > 0 && format.height > 0 ? Math.round(format.width) + '×' + Math.round(format.height) : '',
+        [compactCodec(format.vcodec), compactCodec(format.acodec)].filter(Boolean).join(' + '), fps,
+        format.format_note && format.format_note !== res ? format.format_note : '',
         format.tbr > 0 ? Math.round(format.tbr) + ' кбит/с' : '',
         labelCounts.get(baseLabel) > 1 ? 'ID ' + option.value : ''].filter(Boolean).join(' · ');
       row.qualitySelect.append(option);

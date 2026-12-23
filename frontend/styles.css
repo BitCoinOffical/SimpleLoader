@@ -531,7 +531,9 @@ html.tour-open { overflow:hidden; scroll-behavior:auto; }
 .analytics-settings { background:none; border:0; font-size:13px; padding:6px; }
 .legal .analytics-settings { display:block; margin-top:16px; padding-left:0; }
 
-/* Shared quality picker */
+/* Mobile video quality picker */
+.quality-trigger { display:none; }
+@media (max-width:760px), (pointer:coarse) {
   .topbar .help-button {
     position:relative; width:46px; height:44px; margin-left:9px;
     background:transparent url('/sima/sima_01_laptop.png') center / contain no-repeat;
@@ -550,6 +552,7 @@ html.tour-open { overflow:hidden; scroll-behavior:auto; }
     color:#f6f5ff; background:#22222b; text-align:left; font-size:14px; overflow-wrap:anywhere;
   }
   .quality-trigger::after { content:''; flex:none; width:7px; height:7px; border:solid #c1a4ff; border-width:0 2px 2px 0; transform:translateY(-2px) rotate(45deg); }
+}
 html:has(.quality-sheet[open]) { overflow:hidden; }
 .quality-sheet {
   position:fixed; inset:auto 0 0; width:min(100%,520px); margin:0 auto; padding:0;
@@ -589,52 +592,6 @@ html:has(.quality-sheet[open]) { overflow:hidden; }
 .tt-photo[aria-pressed=true] { border-color:#bc96ff; }
 .tt-photo[aria-pressed=true]::after { content:'✓'; right:5px; background:#7332db; }
 .tt-gallery button:focus-visible { outline:2px solid white; }
-
-.mode-pills { display:none; }
-.quality-choice:focus-visible, .mode-pills button:focus-visible, .quality-trigger:focus-visible {
-  outline:2px solid #c7a6ff; outline-offset:-3px;
-}
-@media (min-width:761px) and (pointer:fine) {
-  .site-shell .topbar { height:64px; padding-right:13px; }
-  .topbar .help-button { width:60px; height:54px; margin-left:28px; transition:transform .16s; }
-  .topbar .help-button:hover { transform:translateY(-2px); }
-  .hero { padding-top:clamp(46px,8vh,86px); }
-  .link-row { border-radius:17px; }
-  .row-status, .row-info-meta, .row-fragment-note { font-size:12px; }
-  .row-info-meta { line-height:1.55; color:#b3b0c1; }
-  .row-info-title { font-size:15px; }
-  .row-thumbnail { width:120px; height:72px; border-radius:9px; }
-  .row-info { border-radius:12px; gap:16px; padding:12px; margin:0; }
-  .row-details { margin:0 15px 16px; text-align:left; }
-  .row-details:has(.row-quality-wrap:not([hidden])) {
-    display:grid; grid-template-columns:minmax(0,1fr) minmax(240px,32%); gap:10px 14px;
-    align-items:center;
-  }
-  .row-details > :is(.row-status,.row-fragment-note,.tt-gallery) { grid-column:1/-1; }
-  .row-details .row-status { margin-bottom:6px; }
-  .row-quality-wrap:not([hidden]) { margin:0; gap:7px; color:#c2bfd0; }
-  .quality-trigger { background:#272431; border-color:#524863; font-weight:550; }
-  .quality-trigger:hover { background:#31293f; border-color:#ae86ed; }
-  .quality-sheet { inset:0; margin:auto; width:560px; max-height:min(78vh,730px); border:1px solid #464252; border-radius:22px; box-shadow:0 30px 110px #000b; }
-  .quality-heading { padding:16px 18px 16px 24px; }
-  .quality-heading h2 { font-size:22px; }
-  .quality-list { padding:12px; scrollbar-color:#51485e transparent; scrollbar-width:thin; }
-  .quality-choice { padding:13px 18px; gap:18px; }
-  .quality-choice:hover:not([aria-pressed=true]),.quality-close:hover { background:#302c3c; }
-  .quality-size { font-size:14px; }
-  .quality-type { font-size:11px; }
-}
-@media (min-width:940px) and (pointer:fine) {
-  .row-mode-select { display:none; }
-  .mode-pills { display:flex; background:#101015; border:1px solid #373640; border-radius:11px; padding:3px; }
-  .mode-pills button { border:0; font-size:13px; height:34px; padding:0 13px; color:#bab8c5; border-radius:8px; background:transparent; }
-  .mode-pills button[aria-pressed=true] { color:#eee5ff; background:#413054; }
-  .mode-pills button:hover:enabled { color:white; background:#393146; }
-  .row-download-button,.row-remove-button,.row-fragment-button { min-height:42px; border-radius:10px; font-size:13px; }
-  .row-download-button:enabled { color:white; background:#7541cf; padding:0 19px; }
-  .row-download-button:hover:enabled { background:#8551dc; }
-  .link-row-main { min-height:76px; padding-right:15px; }
-}
 
 .analytics-copy { flex:1 1 400px; min-width:0; text-align:left; }
 .analytics-copy strong { color:var(--ink); font-size:16px; }
