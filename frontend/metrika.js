@@ -38,8 +38,23 @@
   const panel = document.createElement('aside');
   panel.className = 'analytics-choice';
   panel.setAttribute('aria-label', 'Настройки аналитики');
-  panel.innerHTML = '<span>Разрешить <a href="/privacy/#ads">Яндекс Метрике</a> использовать cookie для статистики посещений?</span>' +
-    '<button type="button" value="yes">Разрешить</button><button type="button" value="no">Отказаться</button>';
+  panel.innerHTML = `
+    <div class="analytics-copy">
+      <strong>Разрешить Яндекс Метрику?</strong>
+      <div>Статистика посещений помогает улучшать сайт. Скачивание работает и без неё.</div>
+      <details>
+        <summary>Согласие на аналитику</summary>
+        Нажимая «Разрешить», я разрешаю владельцу simpleloader.ru использовать cookie
+        и передавать ООО «ЯНДЕКС» мой IP-адрес, идентификаторы cookie, сведения о браузере,
+        устройстве, посещённых страницах, времени и источнике перехода для анализа посещаемости.
+        Согласие можно отозвать кнопкой «Отключить аналитику» внизу страницы.
+        <a href="/privacy/#ads">Подробнее об обработке данных</a>
+      </details>
+    </div>
+    <div class="analytics-actions">
+      <button type="button" value="yes">Разрешить</button>
+      <button type="button" value="no">Отказаться</button>
+    </div>`;
   slot.after(panel);
   const settings = document.createElement('button');
   settings.type = 'button';
