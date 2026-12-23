@@ -88,7 +88,7 @@ def run(argv):
         dl.expected = key
         if not any(c.name in {'SAPISID', '__Secure-3PAPISID', '__Secure-1PAPISID'} and not c.is_expired()
                    for c in dl.cookiejar):
-            raise PermissionError
+            raise RuntimeError('SL_SESSION_EXPIRED')
         return dl.download(opts.urls)
 
 
@@ -102,7 +102,11 @@ if __name__ == '__main__':
     except (PermissionError, ValueError, OSError):
         rc = 3
     except (Exception, SystemExit) as exc:
-        rc = 3 if 'sign in to confirm' in str(exc).lower() else 1
+        rc = 4 if 'sign in to confirm' in str(exc).lower() else 1
     if rc:
-        os.write(err, b'SL_YOUTUBE_DENIED\n' if rc == 3 else b'SL_YOUTUBE_FAILURE\n')
+        if rc == 4:
+            os.write(err, b'SL_YOUTUBE_DENIED SL_YOUTUBE_LOGIN\n')
+            rc = 3
+        else:
+            os.write(err, b'SL_YOUTUBE_DENIED\n' if rc == 3 else b'SL_YOUTUBE_FAILURE\n')
     sys.exit(rc)

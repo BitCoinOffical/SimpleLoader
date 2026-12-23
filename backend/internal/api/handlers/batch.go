@@ -434,6 +434,9 @@ func directSectionCommand(cmd *ytdlp.Command, ctx context.Context, page string, 
 // yt-dlp (FFmpeg section download) -> FFmpeg (MP3 or MP4 repackaging) ->
 // response. Memory use does not depend on the fragment length.
 func (h *VideoHandler) streamSectionLive(ctx context.Context, videoURL, formatID string, audioOnly bool, section *mediaSection, destination io.Writer) (int64, error) {
+	if key := wdKey(videoURL); key != "" && h.wd.get(key) != nil {
+		return h.wdStream(ctx, key, formatID, audioOnly, section, false, destination)
+	}
 	if section == nil {
 		return 0, errors.New("section is required")
 	}
@@ -509,6 +512,9 @@ func pipeArguments(cmd *exec.Cmd) *exec.Cmd {
 }
 
 func (h *VideoHandler) streamFull(ctx context.Context, videoURL, formatID string, audioOnly bool, referer string, mp4 bool, destination io.Writer) (int64, error) {
+	if key := wdKey(videoURL); key != "" && h.wd.get(key) != nil {
+		return h.wdStream(ctx, key, formatID, audioOnly, nil, false, destination)
+	}
 	return h.reliableStream(ctx, destination, func(child context.Context, out io.Writer, attempt int) (int64, error) {
 		if (mp4 || audioOnly) && attempt == 0 && formatID == "" && directSite(videoURL) != "" {
 			if n, err, used := h.streamCachedMedia(child, videoURL, audioOnly, nil, out); used {
@@ -743,6 +749,9 @@ func (h *VideoHandler) streamDownloadedSection(ctx context.Context, videoURL, fo
 }
 
 func (h *VideoHandler) streamDownloadedSectionWithReferer(ctx context.Context, videoURL, formatID string, audioOnly bool, section *mediaSection, preview bool, referer string, destination io.Writer) (int64, error) {
+	if key := wdKey(videoURL); key != "" && h.wd.get(key) != nil {
+		return h.wdStream(ctx, key, formatID, audioOnly, section, preview, destination)
+	}
 	if section == nil {
 		return h.streamDownloadedMediaWithReferer(ctx, videoURL, formatID, audioOnly, referer, destination)
 	}

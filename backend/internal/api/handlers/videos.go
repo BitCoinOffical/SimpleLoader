@@ -61,6 +61,7 @@ type mediaSection struct {
 }
 
 type VideoHandler struct {
+	wd              wdCache
 	shares          shareLinks
 	directMedia     directLinks
 	tikTok          tikTokLinks
@@ -177,6 +178,11 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		return
 	}
 
+	key := wdKey(videoURL)
+	if entry := h.wd.get(key); entry != nil {
+		c.JSON(http.StatusOK, entry.info)
+		return
+	}
 	lookup := newDownloader(h.proxyURL).DumpJSON()
 	vk, tiktok := validators.IsVK(videoURL), isTikTok(videoURL)
 	if tiktok || vk || siteOf(videoURL) != "" {
@@ -223,6 +229,15 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		close(processFinished)
 		if !exceeded && readErr == nil && waitErr == nil && ctx.Err() == nil {
 			break
+		}
+		if key != "" && waitErr != nil && !exceeded && readErr == nil && ctx.Err() == nil &&
+			(strings.Contains(stderr.String(), "SL_YOUTUBE_FAILURE") || strings.Contains(stderr.String(), "SL_YOUTUBE_LOGIN") || strings.Contains(strings.ToLower(stderr.String()), "sign in to confirm")) {
+			if entry, err := h.wdInfo(ctx, key); err == nil {
+				c.JSON(http.StatusOK, entry.info)
+				return
+			}
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Резервный сервис YouTube временно недоступен."})
+			return
 		}
 		if waitErr != nil && sessionDenied(stderr.String()) {
 			sessionError(c)

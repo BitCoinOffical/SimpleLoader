@@ -20,6 +20,7 @@ import (
 // Shorteners, the VK recordings API and Twitch VOD distributions are exact hosts.
 // Keep it exact: allowing *.cloudfront.net would grant egress to unrelated tenants.
 var exactAllowedHosts = []string{
+	"save.brianrianrehan.com",
 	"www.tikwm.com",
 	"r2be.ru",
 	"vk.cc",
