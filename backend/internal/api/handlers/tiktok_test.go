@@ -116,3 +116,23 @@ echo '{"title":"post","id":"1234567890","duration":17,"webpage_url":"` + page + 
 		t.Fatalf("calls=%q err=%v status=%d body=%s", calls, err, rr.Code, rr.Body.String())
 	}
 }
+
+func TestTikTokStreamFallback(t *testing.T) {
+	for _, test := range []struct {
+		flag, url string
+		want      bool
+	}{
+		{"1", "https://vt.tiktok.com/ZSGTjtBeg/", true},
+		{"1", "https://www.tiktok.com/@x/video/7536151447012986120", true},
+		{"0", "https://vt.tiktok.com/ZSGTjtBeg/", false},
+		{"1", "https://youtu.be/jNQXAC9IVRw", false},
+	} {
+		t.Setenv("SL_TIKWM", test.flag)
+		cmd := newDownloader("http://proxy:3128").BuildCommand(context.Background(), test.url)
+		cmd.Path = "/usr/local/bin/yt-dlp"
+		tikTokStreamCommand(cmd)
+		if (cmd.Path == "/usr/local/bin/python") != test.want {
+			t.Fatal(test)
+		}
+	}
+}

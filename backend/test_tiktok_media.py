@@ -44,3 +44,33 @@ class TikTokPhotos(unittest.TestCase):
         for bad in ([], [0], [4], [1, 1], [3, 2]):
             with self.assertRaises(ValueError):
                 media.archive(images, proxy, bad)
+
+
+class TikTokFallback(unittest.TestCase):
+    @patch.dict('os.environ', SL_TIKWM='1')
+    @patch('requests.Session')
+    def test_scope_and_validation(self, session):
+        import json
+        post = dict(id='123456', privateItem=False, shareEnabled=True,
+                    video={'duration': 173}, author={'uniqueId': 'example'})
+        result = dict(id='123456', duration=173, play='https://v16m.tiktokcdn-us.com/x/video/y')
+        client = session.return_value.__enter__.return_value
+        response = client.get.return_value.__enter__.return_value
+        response.status_code = 200
+
+        def lookup(item=post, **changes):
+            response.raw = io.BytesIO(json.dumps(dict(code=0, data=dict(result, **changes))).encode())
+            return media.fallback(item, '123456', 'http://proxy:3128')
+
+        for values in (dict(privateItem=True), dict(shareEnabled=False), dict(imagePost={'images':[1]}),
+                       dict(forFriend=True), dict(isProhibited=True)):
+            self.assertIsNone(lookup(dict(post, **values)))
+        client.get.assert_not_called()
+        self.assertEqual(lookup(), result['play'])
+        self.assertFalse(client.get.call_args.kwargs['allow_redirects'])
+        self.assertEqual(client.get.call_args.kwargs['params']['url'], 'https://www.tiktok.com/@example/video/123456')
+        for change in (dict(id='234567'), dict(duration=202), dict(play='https://evil.org/video/x'),
+                       dict(play='http://v16.tiktokcdn.com/video/x')):
+            self.assertIsNone(lookup(**change))
+        response.status_code = 429
+        self.assertIsNone(lookup())

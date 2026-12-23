@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -129,10 +130,22 @@ func tikTokOptions(cmd *ytdlp.Command, formatID string, audio bool, attempt int)
 	}
 }
 
-// Run the extra parser only for the packaged TikTok metadata command.
+// Re-resolve signed media URLs for each stream. Never pass the parent environment.
+func tikTokStreamCommand(cmd *exec.Cmd) {
+	if os.Getenv("SL_TIKWM") != "1" || len(cmd.Args) < 3 || cmd.Args[len(cmd.Args)-2] != "--" {
+		return
+	}
+	if cmd.Path == "/usr/local/bin/yt-dlp" && isTikTok(cmd.Args[len(cmd.Args)-1]) {
+		tikTokCommand(cmd, "stream")
+	}
+}
+
 func tikTokCommand(cmd *exec.Cmd, action string) {
 	if cmd.Path != "/usr/local/bin/yt-dlp" {
 		return
+	}
+	if action != "photos" && os.Getenv("SL_TIKWM") == "1" {
+		cmd.Env = append(cmd.Env, "SL_TIKWM=1")
 	}
 	cmd.Path = "/usr/local/bin/python"
 	cmd.Args = append([]string{cmd.Path, "-I", "/app/tiktok_media.py", action}, cmd.Args[1:]...)

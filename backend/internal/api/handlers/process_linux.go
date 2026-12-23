@@ -10,6 +10,7 @@ func prepareDownloaderProcess(cmd *exec.Cmd) {
 		return
 	}
 	sessionCommand(cmd)
+	tikTokStreamCommand(cmd)
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		return

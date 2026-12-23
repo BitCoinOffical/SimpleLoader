@@ -86,8 +86,54 @@ def archive(images, proxy, selected=None):
     return buf.getbuffer()
 
 
+def fallback(item, video_id, proxy):
+    """Only public video posts, only the matching TikTok CDN media URL."""
+    if (os.getenv('SL_TIKWM') != '1' or not proxy.startswith('http://')
+            or item.get('privateItem') is not False or item.get('isProhibited')
+            or item.get('forFriend') or item.get('imagePost') or not item.get('shareEnabled')
+            or str(item.get('id')) != video_id or not re.fullmatch(r'[0-9]{5,24}', video_id)):
+        return None
+    try:
+        import requests
+        author = item['author']['uniqueId']
+        video = item['video']
+        duration = int(video['duration'])
+        if duration <= 0 or not re.fullmatch(r'[a-zA-Z0-9._-]{1,64}', author):
+            return None
+        page = f'https://www.tiktok.com/@{author}/video/{video_id}'
+        with requests.Session() as client:
+            client.trust_env = False
+            client.verify = os.environ.get("SSL_CERT_FILE") or True
+            client.proxies = {'https': proxy}
+            with client.get('https://www.tikwm.com/api/', params={'url': page},
+                            headers={'Accept-Encoding': 'identity'}, stream=True,
+                            timeout=(6, 14), allow_redirects=False) as response:
+                if response.status_code != 200:
+                    return None
+                raw = response.raw.read(262145)
+                if len(raw) > 262144:
+                    return None
+        payload = json.loads(raw)
+        data = payload['data']
+        if (payload.get('code') != 0 or str(data['id']) != video_id
+                or abs(int(data['duration']) - duration) > 2):
+            return None
+        url = data['play']
+        if not cdn(url):
+            return None
+        parsed = urllib.parse.urlsplit(url)
+        if ('/video/' not in parsed.path or parsed.fragment or len(url) > 8192
+                or not re.fullmatch(r'[a-z0-9.-]+', parsed.hostname)):
+            return None
+        return url
+    except Exception:
+        # A provider failure must not discard the original audio.
+        return None
+
+
 def run():
-    want_zip = sys.argv[1] == 'photos'
+    action = sys.argv[1]
+    want_zip = action == 'photos'
     del sys.argv[1]
     proxy = sys.argv[sys.argv.index('--proxy') + 1] if "--proxy" in sys.argv else os.getenv("HTTPS_PROXY", "")
     original = TikTokIE._parse_aweme_video_web
@@ -109,7 +155,12 @@ def run():
             raise SystemExit(0)
         info = original(self, item, webpage_url, video_id, *args, **kwargs)
         formats = info.get('formats') or []
-        if not images and any(f.get('vcodec') != 'none' for f in formats):
+        if not images and not any(f.get('vcodec') != 'none' for f in formats):
+            media = fallback(item, video_id, proxy)
+            if media:
+                enriched = dict(item, video=dict(item['video'], playAddr=media))
+                return original(self, enriched, webpage_url, video_id, *args, **kwargs)
+        if action == 'stream' or (not images and any(f.get('vcodec') != 'none' for f in formats)):
             return info
         audio = any(f.get('vcodec') == 'none' for f in formats)
         if not images and not audio:
