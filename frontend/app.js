@@ -238,11 +238,16 @@
     infoText.append(title, meta);
     info.append(thumbnail, infoText);
 
-    const qualityWrap = createElement('label', 'row-quality-wrap');
+    const qualityWrap = createElement('div', 'row-quality-wrap');
     const qualityLabel = createElement('span', '', 'Качество');
     const qualitySelect = createElement('select', 'row-quality-select');
     qualitySelect.setAttribute('aria-label', 'Качество видео');
-    qualityWrap.append(qualityLabel, qualitySelect);
+    const qualityButton = createElement('button', 'quality-trigger');
+    qualityButton.type = 'button';
+    qualityButton.setAttribute('aria-haspopup', 'dialog');
+    qualityButton.onclick = () => showQuality(row);
+    row.qualityButton = qualityButton;
+    qualityWrap.append(qualityLabel, qualitySelect, qualityButton);
     qualityWrap.hidden = true;
 
     const fragmentNote = createElement('div', 'row-fragment-note');
@@ -322,6 +327,7 @@
     });
     qualitySelect.addEventListener('change', () => {
       row.selectedFormat = qualitySelect.value;
+      qualityButton.textContent = qualitySummary(qualitySelect);
     });
 
     return row;
@@ -422,7 +428,7 @@
 
     for (const row of rows) {
       const hasValue = Boolean(row.input.value.trim());
-      row.modeSelect.disabled = row.qualitySelect.disabled = row.fragmentButton.disabled = Boolean(row.pendingDownload);
+      row.modeSelect.disabled = row.qualitySelect.disabled = row.qualityButton.disabled = row.fragmentButton.disabled = Boolean(row.pendingDownload);
       row.downloadButton.disabled = !hasValue || row.infoStatus === 'loading' || Boolean(row.pendingDownload);
       row.fragmentButton.hidden = row.infoStatus !== 'success' || !Number.isFinite(row.infoData?.duration) || row.infoData.duration < 1 || row.infoData.is_live === true;
       row.fragmentButton.textContent = row.section ? 'Изменить фрагмент' : 'Выбрать фрагмент';
@@ -502,6 +508,60 @@
     return parts.join(' · ');
   }
 
+  // Keep the select as the only source of truth for single, fragment and ZIP downloads.
+  function qualitySummary(select) {
+    const option = select.selectedOptions[0];
+    return option?.value ? option.dataset.summary : 'Лучшее доступное';
+  }
+
+  function showQuality(row) {
+    const select = row.qualitySelect;
+    if (select.disabled || row.qualityWrap.hidden) return;
+    const sheet = createElement('dialog', 'quality-sheet');
+    sheet.setAttribute('aria-labelledby', 'qualityHeading');
+    const header = createElement('div', 'quality-heading');
+    const title = createElement('h2', '', 'Качество видео');
+    title.id = 'qualityHeading';
+    const close = createElement('button', 'quality-close', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Закрыть');
+    close.onclick = () => sheet.close();
+    header.append(title, close);
+    const list = createElement('div', 'quality-list');
+    let active;
+    for (const option of select.options) {
+      const button = createElement('button', 'quality-choice');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(option.selected));
+      if (option.selected) active = button;
+      const body = createElement('span', 'quality-text');
+      const main = createElement('span', 'quality-name', option.dataset.res || 'Лучшее доступное');
+      if (option.value) main.append(createElement('span', 'quality-type', option.dataset.ext.toUpperCase()));
+      body.append(main);
+      const note = option.dataset.note || (option.value ? '' : 'Автоматический выбор');
+      if (note) body.append(createElement('span', 'quality-note', note));
+      button.append(body, createElement('span', 'quality-size', option.dataset.size || ''),
+        createElement('span', 'quality-mark'));
+      button.onclick = () => {
+        if (row.qualityWrap.isConnected && !select.disabled && option.parentNode === select) {
+          select.value = option.value;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        sheet.close();
+      };
+      list.append(button);
+    }
+    sheet.append(header, list);
+    sheet.addEventListener('click', event => {
+      if (event.target === sheet && event.clientY < sheet.getBoundingClientRect().top) sheet.close();
+    });
+    sheet.addEventListener('close', () => sheet.remove(), { once: true });
+    document.body.append(sheet);
+    sheet.showModal();
+    active?.focus({ preventScroll: true });
+    active?.scrollIntoView({ block: 'nearest' });
+  }
+
   function fillFormats(row, formats) {
     row.qualitySelect.replaceChildren();
     const automatic = createElement('option', '', 'Лучшее доступное качество');
@@ -547,11 +607,23 @@
       option.dataset.ext = typeof format.ext === 'string' && /^[a-z0-9]{2,5}$/i.test(format.ext)
         ? format.ext.toLowerCase()
         : 'mp4';
+      const res = format.width > 0 && format.height > 0
+        ? Math.min(format.width, format.height) + 'p'
+        : format.height > 0 ? format.height + 'p' : format.resolution || 'ID ' + option.value;
+      const fps = format.fps > 0 ? Math.round(format.fps) + ' FPS' : '';
+      const size = format.filesize || format.filesize_approx;
+      option.dataset.res = res;
+      option.dataset.size = size > 0 ? (format.filesize ? '' : '≈ ') + formatFileSize(size) : '';
+      option.dataset.summary = [res, option.dataset.ext.toUpperCase(), compactCodec(format.vcodec), fps].filter(Boolean).join(' · ');
+      option.dataset.note = [compactCodec(format.vcodec), fps,
+        format.tbr > 0 ? Math.round(format.tbr) + ' кбит/с' : '',
+        labelCounts.get(baseLabel) > 1 ? 'ID ' + option.value : ''].filter(Boolean).join(' · ');
       row.qualitySelect.append(option);
     }
 
     row.selectedFormat = '';
     row.qualitySelect.value = '';
+    row.qualityButton.textContent = qualitySummary(row.qualitySelect);
   }
 
   function setRowInfo(row, data) {
