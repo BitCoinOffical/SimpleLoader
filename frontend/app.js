@@ -372,6 +372,11 @@
     if (row.abortController) row.abortController.abort();
     row.abortController = null;
     row.requestedURL = '';
+    if (row.normalModes) {
+      row.modeSelect.replaceChildren(...row.normalModes);
+      row.modeSelect.value = row.mode = row.previousMode;
+      row.normalModes = null;
+    }
     row.infoData = null;
     row.infoError = '';
     row.infoStatus = 'idle';
@@ -437,7 +442,7 @@
       } else if (row.infoStatus === 'error') {
         row.downloadButton.textContent = 'Повторить';
       } else {
-        row.downloadButton.textContent = row.mode === 'audio' ? 'Скачать MP3' : 'Скачать видео';
+        row.downloadButton.textContent = row.mode === 'photos' ? 'Скачать фото' : row.mode === 'audio' ? 'Скачать MP3' : 'Скачать видео';
       }
     }
   }
@@ -637,6 +642,14 @@
       ? data.title.trim()
       : 'Видео без названия';
 
+    if (Number.isInteger(data.tiktok_photos)) {
+      row.previousMode = row.mode;
+      row.normalModes = Array.from(row.modeSelect.options);
+      row.modeSelect.replaceChildren();
+      if (data.tiktok_photos > 0) row.modeSelect.add(new Option('Фото', 'photos'));
+      if (data.tiktok_audio) row.modeSelect.add(new Option('MP3', 'audio'));
+      row.mode = row.modeSelect.value;
+    }
     fillFormats(row, data.formats);
 
     const details = [];
@@ -645,6 +658,12 @@
     if (Number.isFinite(data.file_size) && data.file_size > 0) details.push(formatFileSize(data.file_size));
     const distinctQualityCount = Math.max(0, row.qualitySelect.options.length - 1);
     if (distinctQualityCount > 0) details.push(`Варианты качества · ${distinctQualityCount}`);
+    if (data.tiktok_photos > 0) {
+      details.push('Фото в ZIP · ' + data.tiktok_photos);
+      if (data.tiktok_audio) details.push('Для звука выбери MP3');
+    } else if (data.tiktok_audio) {
+      details.push('TikTok не предоставил видео. Доступна только звуковая дорожка.');
+    }
     row.meta.textContent = details.join(' · ') || 'Информация о качестве недоступна';
     row.fragmentButton.hidden = !Number.isFinite(data.duration) || data.duration < 1 || data.is_live === true;
     renderFragmentNote(row);
@@ -901,7 +920,7 @@
   async function startBrowserDownload(href, targets, batch = false) {
     if (targets.some(row => row.pendingDownload)) return;
     const controller = new AbortController();
-    const label = batch ? 'архив' : targets[0].section ? 'фрагмент' : targets[0].mode === 'audio' ? 'MP3' : 'видео';
+    const label = batch || targets[0].mode === 'photos' ? 'архив' : targets[0].section ? 'фрагмент' : targets[0].mode === 'audio' ? 'MP3' : 'видео';
     for (const row of targets) {
       row.pendingDownload = controller;
       setButtonProgress(row.downloadButton, true);
@@ -980,6 +999,10 @@
       return;
     }
 
+    if (filledRows.some(row => row.mode === 'photos')) {
+      if (filledRows.length === 1) return triggerDownload(filledRows[0]);
+      return setFormMessage('Фото TikTok скачиваются отдельным ZIP. Нажми «Скачать фото» в строке публикации.');
+    }
     setFormMessage('');
     startBrowserDownload(buildBatchDownloadURL(filledRows), filledRows, true);
   }

@@ -23,6 +23,7 @@ RUN apt-get update && \
     mkdir -p /app /tmp/yt-dlp-cache && \
     chown -R 10001:10001 /app /home/app /tmp/yt-dlp-cache
 
+COPY tiktok_media.py /app/tiktok_media.py
 COPY youtube_session.py /app/youtube_session.py
 COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=builder /out/video-main /app/video-main

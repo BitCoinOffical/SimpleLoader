@@ -145,7 +145,9 @@ def render_documents(web, root, brand):
   <link rel="canonical" href="{root}{slug}/">
   <link rel="stylesheet" href="/styles.css?v=25">
   <script src="/metrika.js?v=1" defer></script>
-  <link rel="icon" href="/logo-mark.png">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 </head>
 <body class="legal-page">
   <header class="topbar">{brand}<a class="legal-back" href="/">← К загрузчику</a></header>

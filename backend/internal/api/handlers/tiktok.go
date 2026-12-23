@@ -1,13 +1,18 @@
 package handlers
 
 import (
+	"bytes"
+	"context"
+	"net/http"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/BitCoinOffical/SimpleLoader/internal/api/validators"
+	"github.com/gin-gonic/gin"
 	"github.com/lrstanley/go-ytdlp"
 )
 
@@ -120,4 +125,43 @@ func tikTokOptions(cmd *ytdlp.Command, formatID string, audio bool, attempt int)
 			cmd.Format("best[format_id$=-0]/best")
 		}
 	}
+}
+
+// Run the extra parser only for the packaged TikTok metadata command.
+func tikTokCommand(cmd *exec.Cmd, action string) {
+	if cmd.Path != "/usr/local/bin/yt-dlp" {
+		return
+	}
+	cmd.Path = "/usr/local/bin/python"
+	cmd.Args = append([]string{cmd.Path, "-I", "/app/tiktok_media.py", action}, cmd.Args[1:]...)
+}
+
+func (h *VideoHandler) downloadPhotos(c *gin.Context, source string) {
+	page, ok := h.normalizeSourceURL(c, source)
+	if !ok {
+		return
+	}
+	if !isTikTok(page) || h.proxyURL == "" {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(clientContext(c), 100*time.Second)
+	defer cancel()
+	cmd := newDownloader(h.proxyURL).DumpJSON().BuildCommand(ctx, h.tikTok.resolve(page, time.Now()))
+	tikTokCommand(cmd, "photos")
+	if cmd.Path != "/usr/local/bin/python" {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	prepareDownloaderProcess(cmd)
+	// No response headers until all photos have been fetched and packaged.
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	if err := cmd.Run(); err != nil || !bytes.HasPrefix(buf.Bytes(), []byte("PK\x03\x04")) || buf.Len() > 48<<20 {
+		c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить все фото TikTok."})
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="tiktok-photos.zip"`)
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "application/zip", buf.Bytes())
 }

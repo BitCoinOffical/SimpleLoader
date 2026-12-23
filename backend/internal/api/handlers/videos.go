@@ -187,6 +187,9 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		var exceeded bool
 		var readErr error
 		cmd := lookup.BuildCommand(ctx, h.tikTok.resolve(videoURL, time.Now()))
+		if tiktok {
+			tikTokCommand(cmd, "info")
+		}
 		prepareDownloaderProcess(cmd)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -287,6 +290,8 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 
 	video := videoFromInfo(&info)
 	var metadata struct {
+		Photos     int                 `json:"sl_photos"`
+		Audio      bool                `json:"sl_audio"`
 		ID         string              `json:"id"`
 		WebpageURL string              `json:"webpage_url"`
 		Formats    []rawFormatMetadata `json:"formats"`
@@ -302,6 +307,10 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 			h.directMedia.remember(videoURL, metadata.Formats, *video.Duration)
 		}
 		h.tikTok.remember(videoURL, metadata.WebpageURL, metadata.ID, time.Now())
+		if tiktok && (metadata.Audio || metadata.Photos > 0) {
+			c.JSON(http.StatusOK, gin.H{"title": video.Title, "tiktok_photos": metadata.Photos, "tiktok_audio": metadata.Audio})
+			return
+		}
 	}
 	c.JSON(http.StatusOK, video)
 }
@@ -362,6 +371,10 @@ func (h *VideoHandler) DownloadFile(c *gin.Context) {
 	mode, ok := optionalSingleQueryValue(c, "mode")
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Некорректный режим загрузки."})
+		return
+	}
+	if mode == "photos" && section == nil && formatID == "" && isTikTok(videoURL) {
+		h.downloadPhotos(c, videoURL)
 		return
 	}
 	audioOnly, ok := parseDownloadMode(mode)

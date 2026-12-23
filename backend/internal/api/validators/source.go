@@ -19,7 +19,7 @@ var (
 	vkShareCode     = regexp.MustCompile(`^/([A-Za-z0-9_-]{3,64})/?$`)
 	instagramShare  = regexp.MustCompile(`^/share/(?:reels?/|p/)?[a-zA-Z0-9_-]{3,128}/?$`)
 	instagramPost   = regexp.MustCompile(`^/(?:[A-Za-z0-9_.]+/)?(?:reels?|p|tv)/[a-zA-Z0-9_-]{3,128}/?$`)
-	tikPost         = regexp.MustCompile(`^/(@[A-Za-z0-9._-]{1,64}|share)/video/([0-9]{5,24})/?$`)
+	tikPost         = regexp.MustCompile(`^/(@[A-Za-z0-9._-]{1,64}|share)/(?:video|photo)/([0-9]{5,24})/?$`)
 	tikMobile       = regexp.MustCompile(`^/(?:v|embed|embed/v2|video)/([0-9]{5,24})(?:\.html)?/?$`)
 	tikShort        = regexp.MustCompile(`^/t/([A-Za-z0-9_-]{3,80})/?$`)
 )
