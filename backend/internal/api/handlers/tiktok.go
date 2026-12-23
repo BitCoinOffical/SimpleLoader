@@ -3,10 +3,12 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +138,35 @@ func tikTokCommand(cmd *exec.Cmd, action string) {
 	cmd.Args = append([]string{cmd.Path, "-I", "/app/tiktok_media.py", action}, cmd.Args[1:]...)
 }
 
+func photoSelection(value string) (int, bool) {
+	if value == "" {
+		return 0, true
+	}
+	if len(value) > 95 {
+		return 0, false
+	}
+	last := 0
+	parts := strings.Split(value, ",")
+	for _, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n <= last || n > 35 || strconv.Itoa(n) != part {
+			return 0, false
+		}
+		last = n
+	}
+	if len(parts) == 1 {
+		return last, true
+	}
+	return 0, true
+}
+
 func (h *VideoHandler) downloadPhotos(c *gin.Context, source string) {
+	pick, unique := optionalSingleQueryValue(c, "pick")
+	single, valid := photoSelection(pick)
+	if !unique || !valid {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
 	page, ok := h.normalizeSourceURL(c, source)
 	if !ok {
 		return
@@ -153,12 +183,29 @@ func (h *VideoHandler) downloadPhotos(c *gin.Context, source string) {
 		c.AbortWithStatus(http.StatusServiceUnavailable)
 		return
 	}
+	cmd.Env = append(cmd.Env, "SL_TIKTOK_PICK="+pick)
 	prepareDownloaderProcess(cmd)
 	// No response headers until all photos have been fetched and packaged.
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
-	if err := cmd.Run(); err != nil || !bytes.HasPrefix(buf.Bytes(), []byte("PK\x03\x04")) || buf.Len() > 48<<20 {
+	if err := cmd.Run(); err != nil || (single == 0 && !bytes.HasPrefix(buf.Bytes(), []byte("PK\x03\x04"))) || buf.Len() > 48<<20 {
 		c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": "Не удалось получить все фото TikTok."})
+		return
+	}
+	if single > 0 {
+		data := buf.Bytes()
+		mime := http.DetectContentType(data)
+		if len(data) >= 12 && (string(data[4:12]) == "ftypavif" || string(data[4:12]) == "ftypavis") {
+			mime = "image/avif"
+		}
+		ext := map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/avif": "avif"}[mime]
+		if ext == "" {
+			c.AbortWithStatus(http.StatusBadGateway)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="tiktok-%02d.%s"`, single, ext))
+		c.Data(http.StatusOK, mime, data)
 		return
 	}
 	c.Header("Content-Disposition", `attachment; filename="tiktok-photos.zip"`)

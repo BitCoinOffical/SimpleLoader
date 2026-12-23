@@ -50,16 +50,20 @@ def extension(data):
     return ''
 
 
-def archive(images, proxy):
+def archive(images, proxy, selected=None):
     import requests
     if not proxy.startswith('http://') or not images:
         raise ValueError('missing proxy or photos')
+    indices = selected if selected is not None else list(range(1, len(images) + 1))
+    if not indices or indices != sorted(set(indices)) or indices[0] < 1 or indices[-1] > len(images):
+        raise ValueError('invalid selection')
     buf = io.BytesIO()
     with requests.Session() as client, zipfile.ZipFile(buf, 'w') as package:
         client.trust_env = False
         client.proxies = {'https': proxy}
         client.headers.update({'Referer': 'https://www.tiktok.com/', 'Accept-Encoding': 'identity'})
-        for number, urls in enumerate(images, 1):
+        for number in indices:
+            urls = images[number - 1]
             for url in urls:
                 try:
                     with client.get(url, stream=True, allow_redirects=False, timeout=(5, 12)) as r:
@@ -71,6 +75,8 @@ def archive(images, proxy):
                             continue
                         if buf.tell() + len(data) > MAX - 8192:
                             raise ValueError('archive too large')
+                        if selected is not None and len(indices) == 1:
+                            return data
                         package.writestr(f'{number:02}.{ext}', data)
                         break
                 except (requests.RequestException, OSError):
@@ -97,7 +103,9 @@ def run():
             return original(self, item, webpage_url, video_id, *args, **kwargs)
         images = pictures(item)
         if want_zip:
-            sys.stdout.buffer.write(archive(images, proxy))
+            choice = os.getenv('SL_TIKTOK_PICK', '')
+            indices = [int(n) for n in choice.split(',')] if choice else None
+            sys.stdout.buffer.write(archive(images, proxy, indices))
             raise SystemExit(0)
         info = original(self, item, webpage_url, video_id, *args, **kwargs)
         formats = info.get('formats') or []
@@ -108,7 +116,8 @@ def run():
             return info
         print(json.dumps(dict(id=video_id, webpage_url=webpage_url,
                               title=info.get('title') or 'TikTok',
-                              sl_photos=len(images), sl_audio=audio)))
+                              sl_photos=len(images), sl_audio=audio,
+                              sl_previews=[urls[0] for urls in images])))
         raise SystemExit(0)
 
     TikTokIE._parse_aweme_video_web = parse

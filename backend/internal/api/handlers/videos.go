@@ -290,6 +290,7 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 
 	video := videoFromInfo(&info)
 	var metadata struct {
+		Previews   []string            `json:"sl_previews"`
 		Photos     int                 `json:"sl_photos"`
 		Audio      bool                `json:"sl_audio"`
 		ID         string              `json:"id"`
@@ -308,7 +309,7 @@ func (h *VideoHandler) GetInfoVideo(c *gin.Context) {
 		}
 		h.tikTok.remember(videoURL, metadata.WebpageURL, metadata.ID, time.Now())
 		if tiktok && (metadata.Audio || metadata.Photos > 0) {
-			c.JSON(http.StatusOK, gin.H{"title": video.Title, "tiktok_photos": metadata.Photos, "tiktok_audio": metadata.Audio})
+			c.JSON(http.StatusOK, gin.H{"title": video.Title, "tiktok_photos": metadata.Photos, "tiktok_audio": metadata.Audio, "tiktok_previews": metadata.Previews})
 			return
 		}
 	}

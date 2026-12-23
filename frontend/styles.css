@@ -581,3 +581,14 @@ html:has(.quality-sheet[open]) { overflow:hidden; }
 .quality-mark { flex:none; width:20px; height:20px; border-radius:50%; border:1.5px solid #61606e; }
 .quality-choice[aria-pressed=true] .quality-mark { background:#9259ef; border-color:#9259ef; }
 .quality-choice[aria-pressed=true] .quality-mark::before { content:''; display:block; width:5px; height:10px; border:solid white; border-width:0 2px 2px 0; transform:translate(5px,2px) rotate(45deg); }
+
+.tt-bar { display:flex; align-items:center; justify-content:space-between; color:#d5d4df; font-size:12px; }
+.tt-bar button { min-height:44px; padding:0 6px; color:#c2a8ff; background:none; border:0; font-size:12px; }
+.tt-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(74px,100%),1fr)); gap:8px; max-height:330px; overflow:auto; padding:3px; }
+.tt-photo { position:relative; border:2px solid #34333d; border-radius:11px; background:#24222c; padding:0; overflow:hidden; aspect-ratio:4/5; }
+.tt-photo img { width:100%; height:100%; object-fit:cover; }
+.tt-photo span,.tt-photo::after { position:absolute; top:5px; background:#101016de; color:white; border-radius:12px; min-width:21px; line-height:21px; font-size:12px; }
+.tt-photo span { left:5px; }
+.tt-photo[aria-pressed=true] { border-color:#bc96ff; }
+.tt-photo[aria-pressed=true]::after { content:'✓'; right:5px; background:#7332db; }
+.tt-gallery button:focus-visible { outline:2px solid white; }

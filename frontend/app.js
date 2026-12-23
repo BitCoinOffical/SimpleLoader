@@ -254,7 +254,10 @@
     fragmentNote.hidden = true;
     const fragmentNoteText = createElement('span', 'row-fragment-note-text');
     fragmentNote.append(fragmentNoteText);
-    details.append(status, info, qualityWrap, fragmentNote);
+    row.gallery = createElement('div', 'tt-gallery');
+    row.gallery.hidden = true;
+    row.picks = new Set();
+    details.append(status, info, row.gallery, qualityWrap, fragmentNote);
     root.append(main, details);
 
     row.element = root;
@@ -372,6 +375,9 @@
     if (row.abortController) row.abortController.abort();
     row.abortController = null;
     row.requestedURL = '';
+    row.gallery.replaceChildren();
+    row.gallery.hidden = true;
+    row.picks.clear();
     if (row.normalModes) {
       row.modeSelect.replaceChildren(...row.normalModes);
       row.modeSelect.value = row.mode = row.previousMode;
@@ -426,7 +432,7 @@
 
     const lastRow = rows[rows.length - 1];
     addLinkButton.hidden = rows.length >= maxLinks || !lastRow?.input.value.trim();
-    downloadAllButton.disabled = filledRows.length === 0 || readyRows.length !== filledRows.length || filledRows.some(row => row.pendingDownload);
+    downloadAllButton.disabled = filledRows.length === 0 || readyRows.length !== filledRows.length || filledRows.some(row => row.pendingDownload || needsChoice(row));
     downloadAllButton.querySelector('span').textContent = readyRows.length > 0
       ? `Скачать всё (${readyRows.length})`
       : 'Скачать всё';
@@ -434,7 +440,9 @@
     for (const row of rows) {
       const hasValue = Boolean(row.input.value.trim());
       row.modeSelect.disabled = row.qualitySelect.disabled = row.qualityButton.disabled = row.fragmentButton.disabled = Boolean(row.pendingDownload);
-      row.downloadButton.disabled = !hasValue || row.infoStatus === 'loading' || Boolean(row.pendingDownload);
+      row.gallery.hidden = row.mode !== 'photos';
+      for (const button of row.gallery.querySelectorAll('button')) button.disabled = Boolean(row.pendingDownload);
+      row.downloadButton.disabled = needsChoice(row) || !hasValue || row.infoStatus === 'loading' || Boolean(row.pendingDownload);
       row.fragmentButton.hidden = row.infoStatus !== 'success' || !Number.isFinite(row.infoData?.duration) || row.infoData.duration < 1 || row.infoData.is_live === true;
       row.fragmentButton.textContent = row.section ? 'Изменить фрагмент' : 'Выбрать фрагмент';
       if (row.infoStatus === 'loading') {
@@ -442,7 +450,8 @@
       } else if (row.infoStatus === 'error') {
         row.downloadButton.textContent = 'Повторить';
       } else {
-        row.downloadButton.textContent = row.mode === 'photos' ? 'Скачать фото' : row.mode === 'audio' ? 'Скачать MP3' : 'Скачать видео';
+        row.downloadButton.textContent = row.mode === 'unavailable' ? 'Недоступно' :
+          row.mode === 'photos' ? (row.picks.size > 1 ? 'Скачать ZIP' : row.picks.size ? 'Скачать фото' : 'Выбери фото') : row.mode === 'audio' ? 'Скачать MP3' : 'Скачать видео';
       }
     }
   }
@@ -631,6 +640,56 @@
     row.qualityButton.textContent = qualitySummary(row.qualitySelect);
   }
 
+  function needsChoice(row) {
+    return row.mode === 'unavailable' || (row.mode === 'photos' && !row.picks.size);
+  }
+
+  function showPhotos(row, data) {
+    const bar = createElement('div', 'tt-bar');
+    const count = createElement('span');
+    count.setAttribute('aria-live', 'polite');
+    const all = createElement('button');
+    all.type = 'button';
+    bar.append(count, all);
+    const grid = createElement('div', 'tt-grid');
+    row.gallery.replaceChildren(bar, grid);
+    const total = data.tiktok_photos;
+    function refresh() {
+      count.textContent = 'Выбрано ' + row.picks.size + ' из ' + total;
+      all.textContent = row.picks.size === total ? 'Снять выбор' : 'Выбрать все';
+      Array.from(grid.children).forEach((b, i) => b.setAttribute('aria-pressed', String(row.picks.has(i + 1))));
+      updateInterface();
+    }
+    all.onclick = () => {
+      if (row.picks.size === total) row.picks.clear();
+      else for (let i = 1; i <= total; i++) row.picks.add(i);
+      refresh();
+    };
+    for (let i = 1; i <= total; i++) {
+      const tile = createElement('button', 'tt-photo');
+      tile.type = 'button';
+      tile.setAttribute('aria-label', 'Фото ' + i);
+      const url = safeThumbnailURL(data.tiktok_previews?.[i - 1]);
+      if (url && /\.tiktokcdn(?:-us|-eu)?\.com$/.test(new URL(url).hostname)) {
+        const image = createElement('img');
+        image.referrerPolicy = 'no-referrer';
+        image.alt = '';
+        image.loading = 'lazy';
+        image.onerror = () => image.remove();
+        image.src = url;
+        tile.append(image);
+      }
+      tile.append(createElement('span', '', String(i)));
+      tile.onclick = () => {
+        if (row.picks.has(i)) row.picks.delete(i);
+        else row.picks.add(i);
+        refresh();
+      };
+      grid.append(tile);
+    }
+    refresh();
+  }
+
   function setRowInfo(row, data) {
     row.infoData = data;
     row.infoStatus = 'success';
@@ -647,8 +706,11 @@
       row.normalModes = Array.from(row.modeSelect.options);
       row.modeSelect.replaceChildren();
       if (data.tiktok_photos > 0) row.modeSelect.add(new Option('Фото', 'photos'));
+      else row.modeSelect.add(new Option('Видео', 'unavailable'));
       if (data.tiktok_audio) row.modeSelect.add(new Option('MP3', 'audio'));
+      row.modeSelect.value = row.mode === 'audio' && data.tiktok_audio ? 'audio' : row.modeSelect.options[0].value;
       row.mode = row.modeSelect.value;
+      if (data.tiktok_photos > 0) showPhotos(row, data);
     }
     fillFormats(row, data.formats);
 
@@ -659,10 +721,10 @@
     const distinctQualityCount = Math.max(0, row.qualitySelect.options.length - 1);
     if (distinctQualityCount > 0) details.push(`Варианты качества · ${distinctQualityCount}`);
     if (data.tiktok_photos > 0) {
-      details.push('Фото в ZIP · ' + data.tiktok_photos);
+      details.push('Одно фото — отдельным файлом, несколько — в ZIP.');
       if (data.tiktok_audio) details.push('Для звука выбери MP3');
     } else if (data.tiktok_audio) {
-      details.push('TikTok не предоставил видео. Доступна только звуковая дорожка.');
+      details.push('TikTok не предоставил видео. Если нужен только звук, выбери MP3.');
     }
     row.meta.textContent = details.join(' · ') || 'Информация о качестве недоступна';
     row.fragmentButton.hidden = !Number.isFinite(data.duration) || data.duration < 1 || data.is_live === true;
@@ -803,6 +865,8 @@
     if (!parsed.url) return '';
     const endpoint = new URL('/api/v1/video/download', window.location.origin);
     endpoint.searchParams.set('url', parsed.url);
+    if (needsChoice(row)) return '';
+    if (row.mode === 'photos') endpoint.searchParams.set('pick', [...row.picks].sort((a,b) => a-b).join(','));
     endpoint.searchParams.set('mode', row.mode);
     if (row.mode === 'video' && row.qualitySelect.value) {
       endpoint.searchParams.set('format_id', row.qualitySelect.value);
@@ -920,7 +984,7 @@
   async function startBrowserDownload(href, targets, batch = false) {
     if (targets.some(row => row.pendingDownload)) return;
     const controller = new AbortController();
-    const label = batch || targets[0].mode === 'photos' ? 'архив' : targets[0].section ? 'фрагмент' : targets[0].mode === 'audio' ? 'MP3' : 'видео';
+    const label = batch ? 'архив' : targets[0].mode === 'photos' ? (targets[0].picks.size === 1 ? 'фото' : 'архив') : targets[0].section ? 'фрагмент' : targets[0].mode === 'audio' ? 'MP3' : 'видео';
     for (const row of targets) {
       row.pendingDownload = controller;
       setButtonProgress(row.downloadButton, true);
@@ -999,6 +1063,7 @@
       return;
     }
 
+    if (filledRows.some(needsChoice)) return setFormMessage('Выбери доступный формат или отметь фотографии.');
     if (filledRows.some(row => row.mode === 'photos')) {
       if (filledRows.length === 1) return triggerDownload(filledRows[0]);
       return setFormMessage('Фото TikTok скачиваются отдельным ZIP. Нажми «Скачать фото» в строке публикации.');
