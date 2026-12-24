@@ -150,7 +150,7 @@ def render_documents(web, root, brand):
   <title>{title} — Simple Loader</title>
   <meta name="description" content="{title} сайта simpleloader.ru. Редакция от {REVISION}.">
   <link rel="canonical" href="{root}{slug}/">
-  <link rel="stylesheet" href="/styles.css?v=30">
+  <link rel="stylesheet" href="/styles.css?v=31">
   <script src="/metrika.js?v=2" defer></script>
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">

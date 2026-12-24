@@ -598,3 +598,4 @@ html:has(.quality-sheet[open]) { overflow:hidden; }
 .analytics-copy summary { color:#ccbbf6; cursor:pointer; padding:5px 0; }
 .analytics-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
 .analytics-actions button { min-height:44px; }
+.row-status a { display:inline-flex; align-items:center; min-height:44px; color:#d5baff; font-size:14px; text-decoration:underline; text-underline-offset:3px; }

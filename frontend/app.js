@@ -442,10 +442,10 @@
       row.modeSelect.disabled = row.qualitySelect.disabled = row.qualityButton.disabled = row.fragmentButton.disabled = Boolean(row.pendingDownload);
       row.gallery.hidden = row.mode !== 'photos';
       for (const button of row.gallery.querySelectorAll('button')) button.disabled = Boolean(row.pendingDownload);
-      row.downloadButton.disabled = needsChoice(row) || !hasValue || row.infoStatus === 'loading' || Boolean(row.pendingDownload);
+      row.downloadButton.disabled = needsChoice(row) || !hasValue || row.infoStatus === 'idle' || row.infoStatus === 'loading' || Boolean(row.pendingDownload);
       row.fragmentButton.hidden = row.infoStatus !== 'success' || !Number.isFinite(row.infoData?.duration) || row.infoData.duration < 1 || row.infoData.is_live === true;
       row.fragmentButton.textContent = row.section ? 'Изменить фрагмент' : 'Выбрать фрагмент';
-      if (row.infoStatus === 'loading') {
+      if (row.infoStatus === 'loading' || (hasValue && row.infoStatus === 'idle')) {
         row.downloadButton.textContent = 'Проверяем…';
       } else if (row.infoStatus === 'error') {
         row.downloadButton.textContent = 'Повторить';
@@ -1012,6 +1012,18 @@
         setButtonProgress(row.downloadButton, false);
         row.status.className = 'row-status ' + (ok ? 'is-success' : 'is-error');
         row.status.textContent = message;
+        if (ok && row === targets[0] && /AppleWebKit/.test(navigator.userAgent) &&
+            (/Apple/.test(navigator.vendor) || /iPhone|iPad|iPod/.test(navigator.userAgent))) {
+          const direct = new URL(href);
+          direct.searchParams.set('delivery', 'stream');
+          const link = createElement('a', '', 'Нет файла в загрузках? Скачать напрямую');
+          link.href = direct.href;
+          link.download = '';
+          link.addEventListener('click', () => {
+            setTimeout(() => link.remove(), 0);
+          }, {once:true});
+          row.status.append(document.createElement('br'), link);
+        }
       }
       if (batch) setButtonProgress(downloadAllButton, false);
       updateInterface();
